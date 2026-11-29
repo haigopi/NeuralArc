@@ -651,7 +651,8 @@ final class PortfolioRefreshController {
         if (mapped == StrategyOrderStatus.FILLED || mapped == StrategyOrderStatus.PARTIALLY_FILLED) {
             strategy.setCurrentState(filledLifecycleState(order.stage(), mapped, strategy.currentState()));
             strategy.clearLastError();
-        } else if (isClosedBrokerStatus(normalized)) {
+        } else if (isClosedBrokerStatus(normalized) && localShareClaim(strategy) <= 0) {
+            // Shares still held: a closed order (e.g. a canceled exit) must not mark the row failed.
             strategy.setStatus(StrategyStatus.FAILED);
             strategy.setCurrentState(StrategyLifecycleState.FAILED);
             strategy.setLastError("Alpaca order " + BrokerOrderStatusUtil.displayLabel(normalized).toLowerCase(Locale.ROOT));

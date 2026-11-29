@@ -76,6 +76,7 @@ final class BottomStatusBars {
     private final JLabel compactStatusSummary;
     private final JButton statusDetailsButton;
     private final NetworkConnectionStatusIndicator networkConnectionStatus;
+    private final ApiActivityIndicator apiActivityIndicator = new ApiActivityIndicator();
     private final JLabel marketTimeStatus = new JLabel();
     private final Timer marketTimeTimer;
 
@@ -253,6 +254,7 @@ final class BottomStatusBars {
     void shutdown() {
         marketTimeTimer.stop();
         networkConnectionStatus.shutdown();
+        apiActivityIndicator.shutdown();
     }
 
     private JPanel buildMainStatusLeft() {
@@ -365,6 +367,9 @@ final class BottomStatusBars {
         gbc.insets = new java.awt.Insets(0, 0, 0, 8);
         panel.add(marketTimeStatus, gbc);
         gbc.gridx = 1;
+        gbc.insets = new java.awt.Insets(0, 0, 0, 4);
+        panel.add(apiActivityIndicator, gbc);
+        gbc.gridx = 2;
         gbc.insets = new java.awt.Insets(0, 0, 0, 0);
         panel.add(networkConnectionStatus.component(), gbc);
         return panel;

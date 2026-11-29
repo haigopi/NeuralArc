@@ -88,6 +88,51 @@ class StrategyServiceRemoteSyncTest {
     }
 
     @Test
+    void aHeldSymbolWhoseOnlyLocalRowIsFinishedIsAdoptedSoItShowsInTheGrid() {
+        // ZS / AMZN: held at the broker, but the only local row was completed, stopped or archived,
+        // none of which draw a held position - so the stock was missing from the grid.
+        for (StrategyStatus finished : List.of(StrategyStatus.COMPLETED, StrategyStatus.STOPPED, StrategyStatus.ARCHIVED)) {
+            InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
+            Strategy old = strategy("ZS", StrategyMode.LIVE);
+            old.setStatus(finished);
+            strategies.save(old);
+            FakeAlpacaClient alpaca = new FakeAlpacaClient();
+            alpaca.allPositions = List.of(position("ZS", "5", "200.00"));
+
+            List<Strategy> created = liveService(strategies, alpaca).syncRemoteStrategies();
+
+            assertEquals(List.of("ZS"), created.stream().map(Strategy::symbol).toList(), "finished status " + finished);
+            assertEquals(StrategyStatus.ACTIVE, created.getFirst().status());
+        }
+    }
+
+    @Test
+    void aFinishedRowStillOwnsItsSymbolWhenTheBrokerHoldsNothing() {
+        InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
+        Strategy old = strategy("AMZN", StrategyMode.LIVE);
+        old.setStatus(StrategyStatus.COMPLETED);
+        strategies.save(old);
+        FakeAlpacaClient alpaca = new FakeAlpacaClient();
+        alpaca.openOrders = List.of(new AlpacaOrderData("ord-9", "client-9", "AMZN", "sell", "limit",
+                new BigDecimal("250"), BigDecimal.ZERO, BigDecimal.ZERO, "new", "{\"qty\":\"1\"}", Instant.now()));
+
+        assertTrue(liveService(strategies, alpaca).syncRemoteStrategies().isEmpty());
+    }
+
+    @Test
+    void aFailedRowKeepsItsSymbolSoRecoveryRevivesItInsteadOfDuplicating() {
+        InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
+        Strategy failed = strategy("NVDA", StrategyMode.LIVE);
+        failed.setStatus(StrategyStatus.FAILED);
+        strategies.save(failed);
+        FakeAlpacaClient alpaca = new FakeAlpacaClient();
+        alpaca.allPositions = List.of(position("NVDA", "10", "211.21"));
+
+        assertTrue(liveService(strategies, alpaca).syncRemoteStrategies().isEmpty());
+        assertEquals(1, strategies.findAll().size());
+    }
+
+    @Test
     void repeatedRefreshesAdoptOnceRatherThanEveryTime() {
         // Refresh now calls this on every press; a second call must be a no-op.
         InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();

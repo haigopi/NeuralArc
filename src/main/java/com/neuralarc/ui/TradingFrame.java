@@ -359,6 +359,7 @@ public class TradingFrame extends JFrame {
   private final ExecutorService uiPollingExecutor;
   private final AppSettingsService appSettingsService = new AppSettingsService();
   private final MarketHoursService marketHoursService = new MarketHoursService();
+  private final ExitConfirmationController exitConfirmationController;
   private final PortfolioSnapshotEmailService portfolioSnapshotEmailService = new PortfolioSnapshotEmailService(appSettingsService);
   private final PortfolioEmailScheduleService portfolioEmailScheduler = new PortfolioEmailScheduleService(
       marketHoursService, java.time.Clock.systemUTC(),
@@ -711,7 +712,13 @@ public class TradingFrame extends JFrame {
       return thread;
     });
     setTitle("NeuralArc Trader Application");
-    setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+    setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+    exitConfirmationController = new ExitConfirmationController(this, this::isMarketOpenForExitPrompt);
+    exitConfirmationController.installQuitHandler(() -> {
+      shutdownAllStrategies();
+      dispose();
+      System.exit(0);
+    });
     setLayout(new BorderLayout());
     ((JComponent) getContentPane()).setBorder(new EmptyBorder(OUTER_PADDING, OUTER_PADDING, OUTER_PADDING, OUTER_PADDING));
     settingsDialog = new SettingsDialog(this);
@@ -2832,7 +2839,12 @@ public class TradingFrame extends JFrame {
     addWindowListener(new WindowAdapter() {
       @Override
       public void windowClosing(WindowEvent e) {
+        if (!exitConfirmationController.confirmExit()) {
+          return;
+        }
         shutdownAllStrategies();
+        dispose();
+        System.exit(0);
       }
 
       // Only the 250ms countdown-repaint timer pauses while minimized, purely to save CPU.
@@ -5221,6 +5233,7 @@ public class TradingFrame extends JFrame {
             syncStrategies(stored);
             applyOvernightEligibilitySnapshots(overnightEligibility);
             applyPositionSnapshots(positionSnapshots);
+            healStrandedRowsFromCachedExposure();
             applyDailyBarSnapshots(dailyBars);
             if (dueStrategies > 0 && shouldRunBrokerBackedUiRefresh()) {
               refreshStrategyTableContent();
@@ -5665,6 +5678,29 @@ public class TradingFrame extends JFrame {
       log("[Portfolio Refresh] Recovered stale failed status for: " + String.join(", ", healedSymbols));
     }
     logExposureStateMismatches("portfolio-refresh");
+  }
+
+  /**
+   * FAILED rows are not polled or snapshot-refreshed, so a row that is failed while the grid already
+   * shows its shares (the "Position Held (Recovering)" state) would stay stuck and never poll. The
+   * position it displays is proof enough to put it back to work.
+   */
+  private void healStrandedRowsFromCachedExposure() {
+    List<String> healed = new ArrayList<>();
+    for (ManagedStrategy entry : strategies) {
+      if (entry == null || entry.strategy == null
+          || !FailedStrategyExposureRecovery.strandedWithShares(entry.strategy, entry.cachedPosition().getTotalShares())) {
+        continue;
+      }
+      if (healFailedStrategyFromExposure(entry.strategy, true, false, "filled")) {
+        entry.syncFrom(strategyRepository.findById(entry.strategy.id()).orElse(entry.strategy));
+        resetPollingCountdown(entry);
+        healed.add(entry.strategy.symbol());
+      }
+    }
+    if (!healed.isEmpty()) {
+      log("[POLL] Resumed polling for failed row(s) that still hold shares: " + String.join(", ", healed));
+    }
   }
 
   private void reconcileFailedStrategiesWithBrokerExposure(List<Strategy> storedStrategies) {
@@ -7667,6 +7703,11 @@ public class TradingFrame extends JFrame {
       }
     }
     return null;
+  }
+
+  private boolean isMarketOpenForExitPrompt() {
+    AppSettingsService.AppSettings settings = appSettingsService.load();
+    return marketHoursService.isTradingSessionOpen(settings.extendedHoursTradingEnabled());
   }
 
   private boolean shouldSuppressBrokerBackedRefreshForClosedMarket() {

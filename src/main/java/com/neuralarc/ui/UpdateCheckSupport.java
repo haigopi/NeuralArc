@@ -73,7 +73,7 @@ final class UpdateCheckSupport {
                                         : "Application is up to date."
                         );
                     }
-                    showResultDialog(parent, result);
+                    showResultDialog(parent, result, actionLog);
                 } catch (Exception ex) {
                     logFailed(actionLog, ex.getMessage());
                     JOptionPane.showMessageDialog(parent,
@@ -98,7 +98,8 @@ final class UpdateCheckSupport {
         }
     }
 
-    private static void showResultDialog(Component parent, GitHubReleaseUpdateService.UpdateCheckResult result) {
+    private static void showResultDialog(Component parent, GitHubReleaseUpdateService.UpdateCheckResult result,
+                                         UserActionLogSupport actionLog) {
         if (!result.updateAvailable()) {
             JOptionPane.showMessageDialog(parent,
                     "<html><b>You're up to date.</b><br><br>Current version: "
@@ -148,7 +149,8 @@ final class UpdateCheckSupport {
             if (result.downloadUrl().isBlank()) {
                 openUrl(parent, result.releasePageUrl());
             } else if (confirmDownloadWithDataWarning(parent, result)) {
-                openUrl(parent, result.downloadUrl());
+                UpdateDownloadFlow.start(parent, result, actionLog,
+                        () -> openUrl(parent, result.releasePageUrl()));
             }
         } else if (!result.downloadUrl().isBlank() && selection == 1) {
             openUrl(parent, result.releasePageUrl());

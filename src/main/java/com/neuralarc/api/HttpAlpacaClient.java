@@ -208,17 +208,13 @@ public class HttpAlpacaClient implements AlpacaClient {
         }
         String endpoint = tradingBaseUrl + "/v2/positions/" + URLEncoder.encode(symbol.toUpperCase(), StandardCharsets.UTF_8);
         HttpRequest request = baseRequest(endpoint).GET().build();
+        HttpResponse<String> response = sendReadWithRetry(request, "getPosition");
+        if (response.statusCode() == 404) {
+            // The one answer that really means "no such position".
+            return Optional.empty();
+        }
+        requireSuccess(response, "position " + symbol);
         try {
-            logRequest("GET", endpoint, null);
-            HttpResponse<String> response = sendTracked(request);
-            recordRequestId("getPosition", "GET", endpoint, response);
-            logResponse("GET", endpoint, response.statusCode(), response.body());
-            if (response.statusCode() == 404) {
-                return Optional.empty();
-            }
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                return Optional.empty();
-            }
             JSONObject json = new JSONObject(response.body() == null ? "{}" : response.body());
             return Optional.of(new AlpacaPositionData(
                     json.optString("symbol", ""),
@@ -228,8 +224,7 @@ public class HttpAlpacaClient implements AlpacaClient {
                     json.toString()
             ));
         } catch (Exception ex) {
-            LOGGER.log(Level.WARNING, "Failed to read position", ex);
-            return Optional.empty();
+            throw new BrokerUnavailableException("Unreadable position response for " + symbol, ex);
         }
     }
 
@@ -237,13 +232,10 @@ public class HttpAlpacaClient implements AlpacaClient {
     public List<AlpacaPositionData> getPositions() {
         String endpoint = tradingBaseUrl + "/v2/positions";
         HttpRequest request = baseRequest(endpoint).GET().build();
-        Optional<String> body = executeBody(request);
-        if (body.isEmpty()) {
-            return List.of();
-        }
+        String body = executeReadStrict(request, "getPositions");
         List<AlpacaPositionData> result = new ArrayList<>();
         try {
-            JSONArray json = new JSONArray(body.get());
+            JSONArray json = new JSONArray(body);
             for (int i = 0; i < json.length(); i++) {
                 JSONObject item = json.optJSONObject(i);
                 if (item != null) {
@@ -257,7 +249,7 @@ public class HttpAlpacaClient implements AlpacaClient {
                 }
             }
         } catch (Exception ex) {
-            LOGGER.log(Level.WARNING, "Failed to parse positions", ex);
+            throw new BrokerUnavailableException("Unreadable positions response", ex);
         }
         return result;
     }
@@ -626,6 +618,9 @@ public class HttpAlpacaClient implements AlpacaClient {
 
     /** Sends a request while recording it in {@link ApiCallMetrics} for the network-usage view. */
     HttpResponse<String> sendTracked(HttpRequest request) throws java.io.IOException, InterruptedException {
+        // Paced per account and host so a burst of polls cannot exceed Alpaca's per-minute allowance.
+        RequestThrottle.shared(request.uri().getHost() + "|" + apiKey).acquire(!"GET".equals(request.method()));
+        ApiActivity.begin();
         try {
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
             ApiCallMetrics.record(response.statusCode() < 500);
@@ -633,7 +628,47 @@ public class HttpAlpacaClient implements AlpacaClient {
         } catch (java.io.IOException | InterruptedException ex) {
             ApiCallMetrics.record(false);
             throw ex;
+        } finally {
+            ApiActivity.end();
         }
+    }
+
+    /**
+     * Sends a read, backing off and retrying while Alpaca rate limits it. Returns the last response;
+     * a transport failure is thrown as {@link BrokerUnavailableException}.
+     */
+    private HttpResponse<String> sendReadWithRetry(HttpRequest request, String callName) {
+        try {
+            logRequest(request.method(), request.uri().toString(), null);
+            HttpResponse<String> response = sendTracked(request);
+            for (int attempt = 1; response.statusCode() == 429 && RateLimitBackoff.hasAttemptsLeft(attempt); attempt++) {
+                long delay = RateLimitBackoff.delayMillis(attempt);
+                LOGGER.info("Alpaca rate limited " + callName + "; retrying in " + delay + "ms.");
+                orderRetrySleeper.sleep(delay);
+                response = sendTracked(request);
+            }
+            recordRequestId(callName, request.method(), request.uri().toString(), response);
+            logResponse(request.method(), request.uri().toString(), response.statusCode(), response.body());
+            return response;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new BrokerUnavailableException(callName + " interrupted", ex);
+        } catch (java.io.IOException ex) {
+            throw new BrokerUnavailableException(callName + " failed: " + ex.getMessage(), ex);
+        }
+    }
+
+    private static void requireSuccess(HttpResponse<String> response, String what) {
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new BrokerUnavailableException("Alpaca answered " + response.statusCode() + " reading " + what);
+        }
+    }
+
+    /** A read whose failure must never be mistaken for an empty answer. */
+    private String executeReadStrict(HttpRequest request, String callName) {
+        HttpResponse<String> response = sendReadWithRetry(request, callName);
+        requireSuccess(response, callName);
+        return response.body() == null ? "[]" : response.body();
     }
 
     private Optional<String> executeBody(HttpRequest request) {
@@ -671,13 +706,10 @@ public class HttpAlpacaClient implements AlpacaClient {
 
     private List<AlpacaOrderData> fetchOpenOrders(String endpoint) {
         HttpRequest request = baseRequest(endpoint).GET().build();
-        Optional<String> body = executeBody(request);
-        if (body.isEmpty()) {
-            return List.of();
-        }
+        String body = executeReadStrict(request, "getOrders");
         List<AlpacaOrderData> result = new ArrayList<>();
         try {
-            JSONArray json = new JSONArray(body.get());
+            JSONArray json = new JSONArray(body);
             for (int i = 0; i < json.length(); i++) {
                 JSONObject item = json.optJSONObject(i);
                 if (item != null) {
@@ -685,7 +717,7 @@ public class HttpAlpacaClient implements AlpacaClient {
                 }
             }
         } catch (Exception ex) {
-            LOGGER.log(Level.WARNING, "Failed to parse open orders", ex);
+            throw new BrokerUnavailableException("Unreadable orders response", ex);
         }
         return result;
     }

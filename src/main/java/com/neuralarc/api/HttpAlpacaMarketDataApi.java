@@ -238,6 +238,8 @@ public class HttpAlpacaMarketDataApi implements AlpacaMarketDataApi {
 
     /** Sends a request while recording it in {@link ApiCallMetrics} for the network-usage view. */
     private HttpResponse<String> sendTracked(HttpRequest request) throws java.io.IOException, InterruptedException {
+        RequestThrottle.shared(request.uri().getHost() + "|" + apiKey).acquire(false);
+        ApiActivity.begin();
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             ApiCallMetrics.record(response.statusCode() < 500);
@@ -245,6 +247,8 @@ public class HttpAlpacaMarketDataApi implements AlpacaMarketDataApi {
         } catch (java.io.IOException | InterruptedException ex) {
             ApiCallMetrics.record(false);
             throw ex;
+        } finally {
+            ApiActivity.end();
         }
     }
 }

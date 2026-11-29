@@ -270,6 +270,11 @@ public final class StrategyTablePresenter {
                 return expiredStatusLabel(strategy);
             }
         }
+        if ((strategy.status() == StrategyStatus.FAILED || strategy.currentState() == StrategyLifecycleState.FAILED)
+                && position != null && position.getTotalShares() > 0) {
+            // The broker still holds shares, so "Position Closed" would be untrue; recovery restores the row.
+            return "Position Held (Recovering)";
+        }
         String completedLabel = completedBookedStatusLabel(strategy, realizedPnl, lastSellPrice);
         if (!completedLabel.isBlank()) {
             return completedLabel;
@@ -555,6 +560,14 @@ public final class StrategyTablePresenter {
         if (!isProfitablePosition(position) && (position == null || position.getTotalShares() <= 0)) {
             return configuredActiveRuleLabel(strategy, position);
         }
+        // Trading below the average entry, the next move is the loss buy level that is armed, not the
+        // profit exit: a profit rule can't fire until price climbs back above cost.
+        if (isLosingPosition(position)) {
+            String lossBuy = nextLossBuyLabel(strategy);
+            if (!lossBuy.isBlank()) {
+                return lossBuy + currentPriceDescription(position);
+            }
+        }
         if (strategy.profitControlMode() == ProfitControlMode.PROFIT_HOLD && strategy.profitHoldEnabled()) {
             return profitHoldStatusLabel(strategy, position) + currentPriceDescription(position);
         }
@@ -776,6 +789,25 @@ public final class StrategyTablePresenter {
             return "";
         }
         return prefix + value.toPlainString() + suffix;
+    }
+
+    private boolean isLosingPosition(Position position) {
+        return position != null
+                && position.getTotalShares() > 0
+                && position.unrealizedPnl().compareTo(BigDecimal.ZERO) < 0;
+    }
+
+    /** The loss buy level that is armed for the current lifecycle state, or blank when none is. */
+    private String nextLossBuyLabel(Strategy strategy) {
+        return switch (strategy.currentState()) {
+            case BASE_BUY_FILLED -> hasConfiguredBuyLimit1(strategy)
+                    ? buyLimitActiveLabel("Buy limit 1", strategy.buyLimit1Price())
+                    : "";
+            case BUY_LIMIT_1_FILLED -> hasConfiguredBuyLimit2(strategy)
+                    ? buyLimitActiveLabel("Buy limit 2", strategy.buyLimit2Price())
+                    : "";
+            default -> "";
+        };
     }
 
     private boolean isProfitablePosition(Position position) {

@@ -17,6 +17,20 @@ final class FailedStrategyExposureRecovery {
     private FailedStrategyExposureRecovery() {
     }
 
+    /**
+     * Whether a row is parked as failed (or a system-error pause) while the screen already knows it
+     * holds shares. Such a row is excluded from polling, so nothing would ever clear the state on its
+     * own; the periodic tick uses this to recover it from the position it is already displaying.
+     */
+    static boolean strandedWithShares(Strategy strategy, int cachedShares) {
+        if (strategy == null || cachedShares <= 0) {
+            return false;
+        }
+        return strategy.status() == StrategyStatus.FAILED
+                || strategy.currentState() == StrategyLifecycleState.FAILED
+                || (strategy.status() == StrategyStatus.PAUSED && strategy.pauseReason() == PauseReason.SYSTEM_ERROR);
+    }
+
     static boolean recover(
             Strategy strategy,
             boolean hasPosition,

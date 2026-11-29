@@ -700,7 +700,10 @@ public class StrategyEngine {
         }
         target.setLatestOrderStatus(BrokerOrderStatusUtil.normalize(data.status()));
         target.setLatestAlpacaOrderId(order.alpacaOrderId() == null ? "" : order.alpacaOrderId());
-        if ("expired".equals(BrokerOrderStatusUtil.normalize(data.status()))) {
+        // An expired order only fails the strategy when it holds nothing: with shares still held the
+        // row must keep managing them, not read "Position Closed" while the broker shows the position.
+        if ("expired".equals(BrokerOrderStatusUtil.normalize(data.status()))
+                && OwnedShares.net(orderRepository.findByStrategyId(target.id())) <= 0) {
             target.setStatus(StrategyStatus.FAILED);
             target.setCurrentState(StrategyLifecycleState.FAILED);
             target.setLastError("Alpaca order expired");

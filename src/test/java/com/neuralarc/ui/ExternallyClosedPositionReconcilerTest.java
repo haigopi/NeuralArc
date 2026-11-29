@@ -43,6 +43,34 @@ class ExternallyClosedPositionReconcilerTest {
     }
 
     @Test
+    void archivesABrokerSyncedRowThatNeverFilledAnythingWhenTheBrokerHoldsNothing() {
+        // SMX / WFF / ONEN / MOVE / PPCB: "Base Buy Filled" with zero shares and nothing at the broker.
+        Strategy strategy = active(StrategyLifecycleState.BASE_BUY_FILLED);
+
+        assertTrue(ExternallyClosedPositionReconciler.needsBrokerCheck(strategy, List.of(), NOW));
+        boolean changed = ExternallyClosedPositionReconciler.reconcile(strategy, List.of(), Set.of(), Set.of(), NOW);
+
+        assertTrue(changed);
+        assertEquals(StrategyStatus.ARCHIVED, strategy.status());
+        assertTrue(strategy.lastEvent().contains("none were ever filled"));
+    }
+
+    @Test
+    void aFreshOrderlessRowIsNotArchivedBeforeTheBrokerHadTimeToSettle() {
+        Strategy strategy = strategyCreatedAt(StrategyStatus.ACTIVE, StrategyLifecycleState.BASE_BUY_FILLED, "AAPL", NOW);
+
+        assertFalse(ExternallyClosedPositionReconciler.needsBrokerCheck(strategy, List.of(), NOW));
+    }
+
+    @Test
+    void anOrderlessRowIsKeptWhileTheBrokerStillHoldsTheSymbol() {
+        Strategy strategy = active(StrategyLifecycleState.BASE_BUY_FILLED);
+
+        assertFalse(ExternallyClosedPositionReconciler.reconcile(strategy, List.of(), Set.of("AAPL"), Set.of(), NOW));
+        assertEquals(StrategyStatus.ACTIVE, strategy.status());
+    }
+
+    @Test
     void leavesTheRowAloneWhileTheBrokerStillHoldsTheSymbol() {
         Strategy strategy = active(StrategyLifecycleState.BASE_BUY_FILLED);
         List<StrategyOrder> orders = List.of(buy(strategy, StrategyOrderStatus.FILLED, "10", LONG_AGO));
@@ -111,8 +139,9 @@ class ExternallyClosedPositionReconcilerTest {
     @Test
     void doesNothingWithoutOrdersOrBrokerData() {
         Strategy strategy = active(StrategyLifecycleState.BASE_BUY_FILLED);
+        Strategy fresh = strategyCreatedAt(StrategyStatus.ACTIVE, StrategyLifecycleState.BASE_BUY_FILLED, "AAPL", NOW);
 
-        assertFalse(ExternallyClosedPositionReconciler.reconcile(strategy, List.of(), Set.of(), Set.of(), NOW));
+        assertFalse(ExternallyClosedPositionReconciler.reconcile(fresh, List.of(), Set.of(), Set.of(), NOW));
         assertFalse(ExternallyClosedPositionReconciler.reconcile(strategy,
                 List.of(buy(strategy, StrategyOrderStatus.FILLED, "10", LONG_AGO)), null, Set.of(), NOW));
     }
@@ -138,6 +167,10 @@ class ExternallyClosedPositionReconcilerTest {
     }
 
     private Strategy strategy(StrategyStatus status, StrategyLifecycleState state, String symbol) {
+        return strategyCreatedAt(status, state, symbol, LONG_AGO);
+    }
+
+    private Strategy strategyCreatedAt(StrategyStatus status, StrategyLifecycleState state, String symbol, Instant createdAt) {
         return new Strategy(
                 UUID.randomUUID().toString(),
                 symbol + " Strategy",
@@ -170,8 +203,8 @@ class ExternallyClosedPositionReconcilerTest {
                 30,
                 new BigDecimal("10000.00"),
                 5,
-                Instant.now(),
-                Instant.now()
+                createdAt,
+                createdAt
         );
     }
 }

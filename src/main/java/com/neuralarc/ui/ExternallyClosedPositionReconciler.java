@@ -52,6 +52,16 @@ final class ExternallyClosedPositionReconciler {
         if (brokerHeldSymbols.contains(symbol) || brokerOpenOrderSymbols.contains(symbol)) {
             return false;
         }
+        if (isPhantom(strategy, orders)) {
+            // Nothing was ever bought under this row (a broker-synced row for a position that has since
+            // gone): there is no trade to book, so take it off the grid instead of showing "Base Buy
+            // Filled" with zero shares.
+            strategy.setStatus(StrategyStatus.ARCHIVED);
+            strategy.clearLastError();
+            strategy.setLastEvent("Archived on refresh: no " + symbol
+                    + " shares or orders at the broker and none were ever filled by this strategy");
+            return true;
+        }
         strategy.setStatus(StrategyStatus.COMPLETED);
         strategy.setCurrentState(StrategyLifecycleState.COMPLETED);
         strategy.clearLastError();
@@ -65,13 +75,26 @@ final class ExternallyClosedPositionReconciler {
      * that the broker's answer can be trusted. Changes nothing; the broker is asked only when true.
      */
     static boolean needsBrokerCheck(Strategy strategy, List<StrategyOrder> orders, Instant now) {
-        if (!isCandidate(strategy) || orders == null || orders.isEmpty()
+        if (!isCandidate(strategy) || orders == null
                 || strategy.symbol() == null || strategy.symbol().isBlank()) {
             return false;
         }
-        return orders.stream().noneMatch(StrategyOrder::isPending)
-                && netFilledShares(orders).signum() > 0
-                && !settledRecently(orders, now);
+        if (orders.stream().anyMatch(StrategyOrder::isPending) || settledRecently(orders, now)) {
+            return false;
+        }
+        return netFilledShares(orders).signum() > 0 || isOldPhantom(strategy, orders, now);
+    }
+
+    /** A held-state row that no order of its own ever filled: it only exists because the broker once showed a position. */
+    private static boolean isPhantom(Strategy strategy, List<StrategyOrder> orders) {
+        return netFilledShares(orders).signum() <= 0
+                && orders.stream().noneMatch(order -> order.filledQuantity() != null && order.filledQuantity().signum() > 0);
+    }
+
+    private static boolean isOldPhantom(Strategy strategy, List<StrategyOrder> orders, Instant now) {
+        Instant cutoff = (now == null ? Instant.now() : now).minus(SETTLE_GRACE);
+        return isPhantom(strategy, orders)
+                && strategy.createdAt() != null && strategy.createdAt().isBefore(cutoff);
     }
 
     private static boolean isCandidate(Strategy strategy) {

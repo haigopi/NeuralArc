@@ -744,6 +744,56 @@ class StrategyPollingServiceTest {
     }
 
     @Test
+    void anExpiredExitOrderDoesNotFailARowThatStillHoldsShares() {
+        Fixture f = new Fixture();
+        StrategyEngine engine = new StrategyEngine(
+                f.strategies, f.orders, new StrategyStateMachine(f.events, new StrategyEventBus()),
+                f.alpaca, f.settingsService, f.marketHoursService,
+                new RecordingTradeEmailNotificationService(f.settingsService));
+        Strategy strategy = f.activeStrategy(false);
+        strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_FILLED);
+        f.strategies.save(strategy);
+        f.orders.save(new StrategyOrder(
+                UUID.randomUUID().toString(), strategy.id(), StrategyStage.BASE_BUY, "buy-1", "buy-client", "AAPL",
+                StrategyOrderSide.BUY, StrategyOrderType.LIMIT, new BigDecimal("8.00"), new BigDecimal("8.00"),
+                new BigDecimal("10"), new BigDecimal("10"), new BigDecimal("8.00"), StrategyOrderStatus.FILLED,
+                Instant.now(), Instant.now(), Instant.now(), "{}"));
+        f.orders.save(new StrategyOrder(
+                UUID.randomUUID().toString(), strategy.id(), StrategyStage.TARGET_SELL, "sell-1", "sell-client", "AAPL",
+                StrategyOrderSide.SELL, StrategyOrderType.LIMIT, new BigDecimal("12.00"), BigDecimal.ZERO,
+                new BigDecimal("10"), BigDecimal.ZERO, BigDecimal.ZERO, StrategyOrderStatus.SUBMITTED,
+                Instant.now(), Instant.now(), null, "{}"));
+
+        engine.applyStreamingOrderUpdate(new AlpacaOrderData("sell-1", "sell-client", "AAPL", "sell", "limit",
+                new BigDecimal("12.00"), BigDecimal.ZERO, BigDecimal.ZERO, "expired", "{}", Instant.now()));
+
+        Strategy persisted = f.strategies.findById(strategy.id()).orElseThrow();
+        assertEquals(StrategyStatus.ACTIVE, persisted.status(), "shares are still held, so it is not 'Position Closed'");
+        assertTrue(persisted.currentState() != StrategyLifecycleState.FAILED);
+    }
+
+    @Test
+    void anExpiredEntryOrderStillFailsARowThatHoldsNothing() {
+        Fixture f = new Fixture();
+        StrategyEngine engine = new StrategyEngine(
+                f.strategies, f.orders, new StrategyStateMachine(f.events, new StrategyEventBus()),
+                f.alpaca, f.settingsService, f.marketHoursService,
+                new RecordingTradeEmailNotificationService(f.settingsService));
+        Strategy strategy = f.activeStrategy(false);
+        f.strategies.save(strategy);
+        f.orders.save(new StrategyOrder(
+                UUID.randomUUID().toString(), strategy.id(), StrategyStage.BASE_BUY, "buy-2", "buy-client-2", "AAPL",
+                StrategyOrderSide.BUY, StrategyOrderType.LIMIT, new BigDecimal("8.00"), BigDecimal.ZERO,
+                new BigDecimal("10"), BigDecimal.ZERO, BigDecimal.ZERO, StrategyOrderStatus.SUBMITTED,
+                Instant.now(), Instant.now(), null, "{}"));
+
+        engine.applyStreamingOrderUpdate(new AlpacaOrderData("buy-2", "buy-client-2", "AAPL", "buy", "limit",
+                new BigDecimal("8.00"), BigDecimal.ZERO, BigDecimal.ZERO, "expired", "{}", Instant.now()));
+
+        assertEquals(StrategyStatus.FAILED, f.strategies.findById(strategy.id()).orElseThrow().status());
+    }
+
+    @Test
     void targetSellImmediateFillSendsSellExecutedEmail() throws Exception {
         Fixture f = new Fixture();
         RecordingTradeEmailNotificationService emailService = new RecordingTradeEmailNotificationService(f.settingsService);

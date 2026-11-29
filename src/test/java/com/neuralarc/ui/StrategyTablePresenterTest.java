@@ -115,6 +115,19 @@ class StrategyTablePresenterTest {
     }
 
     @Test
+    void aFailedRowStillHoldingSharesDoesNotClaimThePositionIsClosed() {
+        Strategy strategy = strategy();
+        strategy.setStatus(StrategyStatus.FAILED);
+        strategy.setCurrentState(StrategyLifecycleState.FAILED);
+        Position held = new Position("NVDA");
+        held.applyBuy(10, new java.math.BigDecimal("200.00"));
+
+        assertEquals("Position Held (Recovering)", presenter.displayStatusLabel(strategy, held, false, false, false));
+        assertEquals("Position Closed", presenter.displayStatusLabel(strategy, new Position("NVDA"), false, false, false),
+                "with nothing held the closed label is still right");
+    }
+
+    @Test
     void anExitRuleWatchingNothingSaysSo() {
         Strategy strategy = strategy();
         strategy.setStatus(StrategyStatus.ACTIVE);
@@ -326,6 +339,44 @@ class StrategyTablePresenterTest {
         String label = presenter.displayStatusLabel(strategy, position, false, false, false);
 
         assertEquals("Profit Hold by 3.50% - waiting for the threshold, arms on the first print at or above it | Current $125.00", label);
+    }
+
+    @Test
+    void losingPositionWithProfitHoldModeShowsArmedLossBuyLevel() {
+        Strategy strategy = strategy();
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_FILLED);
+        strategy.setProfitControlMode(ProfitControlMode.PROFIT_HOLD);
+        strategy.setProfitHoldEnabled(true);
+        strategy.setProfitHoldType(ProfitHoldType.PERCENT_TRAILING);
+        strategy.setProfitHoldPercent(new BigDecimal("3.50"));
+
+        Position position = new Position("AAPL");
+        position.applyBuy(10, new BigDecimal("100.00"));
+        position.setLastPrice(new BigDecimal("99.00"));
+
+        String label = presenter.displayStatusLabel(strategy, position, false, false, false);
+
+        assertEquals("Loss buy limit 1 active @ $95.00 - monitoring loss buy | Current $99.00", label);
+    }
+
+    @Test
+    void losingPositionAfterLevelOneFillsShowsLossBuyLevelTwo() {
+        Strategy strategy = strategy();
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategy.setCurrentState(StrategyLifecycleState.BUY_LIMIT_1_FILLED);
+        strategy.setProfitControlMode(ProfitControlMode.PROFIT_HOLD);
+        strategy.setProfitHoldEnabled(true);
+        strategy.setBuyLimit2Quantity(2);
+        strategy.setBuyLimit2Price(new BigDecimal("90.00"));
+
+        Position position = new Position("AAPL");
+        position.applyBuy(10, new BigDecimal("100.00"));
+        position.setLastPrice(new BigDecimal("98.00"));
+
+        String label = presenter.displayStatusLabel(strategy, position, false, false, false);
+
+        assertEquals("Loss buy limit 2 active @ $90.00 - monitoring loss buy | Current $98.00", label);
     }
 
     @Test

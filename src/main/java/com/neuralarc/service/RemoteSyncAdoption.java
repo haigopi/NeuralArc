@@ -2,6 +2,13 @@ package com.neuralarc.service;
 
 import com.neuralarc.api.AlpacaPositionData;
 
+import com.neuralarc.model.Strategy;
+import com.neuralarc.model.StrategyStatus;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -41,6 +48,35 @@ public final class RemoteSyncAdoption {
      */
     public static boolean isOrdinaryTicker(String symbol) {
         return symbol != null && symbol.matches("[A-Za-z]+([.\\-][A-Za-z]+)?");
+    }
+
+    /**
+     * Upper-case symbols that already have a local row able to show the broker's position.
+     *
+     * <p>Any local row used to count, including an archived, stopped or completed one. Those never
+     * show a held position in the grid, so a symbol bought again outside the app (or whose earlier
+     * strategy had finished) stayed untracked: held at the broker, absent from the grid. A terminal
+     * row now only owns its symbol while the broker holds no shares in it.
+     */
+    static Set<String> symbolsOwnedLocally(List<Strategy> localStrategies, Map<String, AlpacaPositionData> positionsBySymbol) {
+        Set<String> owned = new HashSet<>();
+        if (localStrategies == null) {
+            return owned;
+        }
+        for (Strategy strategy : localStrategies) {
+            if (strategy == null || strategy.symbol() == null || strategy.symbol().isBlank()) {
+                continue;
+            }
+            String symbol = strategy.symbol().toUpperCase(Locale.ROOT);
+            boolean terminal = strategy.status() == StrategyStatus.ARCHIVED
+                    || strategy.status() == StrategyStatus.STOPPED
+                    || strategy.status() == StrategyStatus.COMPLETED;
+            if (terminal && positionsBySymbol != null && holdsShares(positionsBySymbol.get(symbol))) {
+                continue;
+            }
+            owned.add(symbol);
+        }
+        return owned;
     }
 
     private static boolean holdsShares(AlpacaPositionData position) {

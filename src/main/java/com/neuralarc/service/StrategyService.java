@@ -839,12 +839,10 @@ public class StrategyService {
     public List<Strategy> syncRemoteStrategies() {
         // Scoped to this service's mode: a paper row for a symbol must never block adopting the live
         // position of the same symbol, which left genuinely held stock untracked indefinitely.
-        Set<String> localSymbols = strategyRepository.findAll().stream()
+        List<Strategy> localStrategies = strategyRepository.findAll().stream()
                 .filter(strategy -> strategy != null && strategy.mode() == defaultStrategyMode)
-                .map(Strategy::symbol)
-                .filter(symbol -> symbol != null && !symbol.isBlank())
-                .map(String::toUpperCase)
-                .collect(Collectors.toCollection(HashSet::new));
+                .filter(strategy -> strategy.symbol() != null && !strategy.symbol().isBlank())
+                .toList();
         // Symbols the operator deleted. Their broker position/order usually still exists, so
         // without this they would be recreated on the very next sync.
         Set<String> suppressedSymbols = remoteSyncSuppressionRepository == null
@@ -860,6 +858,7 @@ public class StrategyService {
 
         Set<String> remoteSymbols = new HashSet<>(openOrdersBySymbol.keySet());
         remoteSymbols.addAll(positionsBySymbol.keySet());
+        Set<String> localSymbols = RemoteSyncAdoption.symbolsOwnedLocally(localStrategies, positionsBySymbol);
         if (remoteSymbols.isEmpty()) {
             // The broker client turns a failed request into an empty list, so "nothing held" and
             // "could not read the account" arrive here identically. Say so rather than report a clean

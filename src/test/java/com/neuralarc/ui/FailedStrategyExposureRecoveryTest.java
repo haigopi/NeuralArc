@@ -21,6 +21,36 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class FailedStrategyExposureRecoveryTest {
 
     @Test
+    void aFailedRowDisplayingSharesIsStrandedAndNeedsRecovery() {
+        assertTrue(FailedStrategyExposureRecovery.strandedWithShares(failedStrategy(), 10));
+    }
+
+    @Test
+    void aFailedRowWithNoSharesIsNotStranded() {
+        assertFalse(FailedStrategyExposureRecovery.strandedWithShares(failedStrategy(), 0));
+        assertFalse(FailedStrategyExposureRecovery.strandedWithShares(null, 10));
+    }
+
+    @Test
+    void anActiveRowWithSharesIsNotStranded() {
+        Strategy strategy = failedStrategy();
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_FILLED);
+
+        assertFalse(FailedStrategyExposureRecovery.strandedWithShares(strategy, 10));
+    }
+
+    @Test
+    void anOperatorPauseWithSharesIsNotStranded() {
+        Strategy strategy = failedStrategy();
+        strategy.setStatus(StrategyStatus.PAUSED);
+        strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_FILLED);
+        strategy.setPauseReason(PauseReason.MANUAL_LIMIT_BUY_CANCELED);
+
+        assertFalse(FailedStrategyExposureRecovery.strandedWithShares(strategy, 10));
+    }
+
+    @Test
     void recoversFailedStrategyWhenBrokerPositionExists() {
         Strategy strategy = failedStrategy();
         strategy.setLastError("stale error");
