@@ -86,7 +86,7 @@ final class PortfolioActionMatchers {
      * inert - no shares, no working broker order - so removing them loses nothing still in play.
      *
      * <p>A user-paused row is deliberately excluded. Pausing is not abandoning, and such a row can
-     * still hold a position; use Remove Inactive List to archive those.
+     * still hold a position; Clean Up Grids archives those once they hold nothing.
      */
     static boolean isCleanableGridRow(ManagedStrategy entry) {
         if (entry == null || entry.strategy == null) {
@@ -252,5 +252,43 @@ final class PortfolioActionMatchers {
                 || status == StrategyStatus.COMPLETED
                 || status == StrategyStatus.FAILED
                 || status == StrategyStatus.STOPPED;
+    }
+
+    /**
+     * A finished trade that holds nothing: the old "closed position", "inactive" and "expired" rows in one
+     * definition. A paused row only counts once it is empty, so a position the operator paused is never
+     * archived out from under them.
+     */
+    static boolean isFinishedAndEmpty(ManagedStrategy entry) {
+        if (entry == null || entry.strategy == null || entry.strategy.status() == StrategyStatus.ARCHIVED) {
+            return false;
+        }
+        if (entry.cachedPosition().getTotalShares() != 0 || isPendingOrderState(entry.strategy.currentState())) {
+            return false;
+        }
+        return isClosedPosition(entry)
+                || isExpired(entry)
+                || (isRemovableInactive(entry));
+    }
+
+    /**
+     * A row that is active in name and recorded as having bought, while the broker holds no shares for it
+     * and no order of its own is working. Nothing is being monitored: its status reads "No shares held at
+     * the broker". Rows waiting on an order, or still showing shares, are never included.
+     */
+    static boolean isHoldingNothing(ManagedStrategy entry) {
+        if (entry == null || entry.strategy == null || entry.strategy.status() != StrategyStatus.ACTIVE) {
+            return false;
+        }
+        if (entry.cachedPosition().getTotalShares() != 0) {
+            return false;
+        }
+        StrategyLifecycleState state = entry.strategy.currentState();
+        boolean recordedAsHolding = state == StrategyLifecycleState.BASE_BUY_FILLED
+                || state == StrategyLifecycleState.BUY_LIMIT_1_FILLED
+                || state == StrategyLifecycleState.BUY_LIMIT_2_FILLED
+                || state == StrategyLifecycleState.STOP_LOSS_ACTIVE
+                || state == StrategyLifecycleState.PROFIT_HOLD_ACTIVE;
+        return recordedAsHolding && entry.cachedPendingLimitSell() == null && entry.cachedPendingManualBuy() == null;
     }
 }

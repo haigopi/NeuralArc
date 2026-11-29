@@ -124,6 +124,12 @@ final class PortfolioActionsController {
             return Optional.empty();
         }
 
+        /** Which clean-up kinds to run, given a count per kind; empty when the operator backs out. */
+        default Optional<java.util.Set<CleanUpGridsSelection.Kind>> chooseCleanUpGrids(
+                java.util.Map<CleanUpGridsSelection.Kind, Integer> counts) {
+            return Optional.empty();
+        }
+
         StrategyService.StrategyCreationResult buyMoreAtMarket(Strategy strategy, int quantity);
         StrategyService.StrategyCreationResult buyMoreAtLimit(Strategy strategy, int quantity, BigDecimal limitPrice, TimeInForce timeInForce);
         ManualPortfolioImportService.ImportResult importManualStocks(List<PortfolioStockImportDialog.ImportedStockDraft> drafts);
@@ -346,18 +352,6 @@ final class PortfolioActionsController {
                     : TargetResult.failure(entry.strategy.symbol() + ": " + result.error());
         }
         return TargetResult.success(entry.strategy.symbol() + " (" + result.canceledCount() + ")");
-    }
-
-    void handleCleanPendingAndCanceled() {
-        PortfolioActionsSupport.BulkAction action = PortfolioActionsSupport.BulkAction.CLEAN_PENDING_AND_CANCELED;
-        List<ManagedStrategy> targets = support.filterTargets(strategiesFor(action), action);
-        if (!confirmBulkAction(action, targets)) {
-            return;
-        }
-
-        gateway.log(action.logPrefix() + " preparing to delete " + targets.size()
-                + " pending and cancelled row(s).");
-        runBulkAction(action, targets, () -> deleteCleanableGridTargets(targets));
     }
 
     void handlePlacePendingBaseBuys() {
@@ -621,46 +615,93 @@ final class PortfolioActionsController {
         runBulkAction(action, targets, () -> resumeTargets(targets));
     }
 
-    void handleRemoveClosedPositions() {
-        PortfolioActionsSupport.BulkAction action = PortfolioActionsSupport.BulkAction.REMOVE_CLOSED_POSITIONS;
-        List<ManagedStrategy> targets = support.filterTargets(strategiesFor(action), action);
-        if (!confirmBulkAction(action, targets)) {
+    /**
+     * The one grid clean-up. Counts each kind, lets the operator tick what to clear, confirms, then runs the
+     * chosen rows through a single throttled run behind one progress window. Replaces five overlapping
+     * actions; see {@link CleanUpGridsSelection}.
+     */
+    void handleCleanUpGrids() {
+        String menuLabel = PortfolioActionsSupport.BulkAction.CLEAN_UP_GRIDS.menuLabel();
+        gateway.actionStarted(menuLabel);
+        java.util.Map<CleanUpGridsSelection.Kind, List<ManagedStrategy>> byKind =
+                CleanUpGridsSelection.group(gateway.currentStrategies());
+        java.util.Map<CleanUpGridsSelection.Kind, Integer> counts = CleanUpGridsSelection.counts(byKind);
+        if (CleanUpGridsSelection.available(counts).isEmpty()) {
+            String message = PortfolioActionsSupport.BulkAction.CLEAN_UP_GRIDS.emptyMessage();
+            gateway.actionSkipped(menuLabel, message);
+            gateway.showMessage(message, menuLabel, JOptionPane.INFORMATION_MESSAGE);
             return;
         }
-
-        gateway.log(action.logPrefix() + " archiving " + targets.size()
-                + " closed position(s) out of the active grids; trade history is kept.");
-        runBulkAction(action, targets, () -> archiveClosedTargets(targets, "Archived by Remove All Closed Positions portfolio action"));
+        Optional<java.util.Set<CleanUpGridsSelection.Kind>> chosen = gateway.chooseCleanUpGrids(counts);
+        if (chosen.isEmpty()) {
+            gateway.actionCanceled(menuLabel);
+            return;
+        }
+        java.util.Set<CleanUpGridsSelection.Kind> kinds = CleanUpGridsSelection.effective(chosen.get(), counts);
+        if (kinds.isEmpty()) {
+            gateway.actionSkipped(menuLabel, "Nothing was selected.");
+            return;
+        }
+        List<ManagedStrategy> targets = new ArrayList<>();
+        kinds.forEach(kind -> targets.addAll(byKind.get(kind)));
+        boolean deletes = kinds.stream().anyMatch(CleanUpGridsSelection.Kind::deletes);
+        int choice = gateway.confirm("<html><body style='width:380px'><b>Clean " + targets.size() + " row(s) off the grids?</b><br><br>"
+                        + kinds.stream().map(kind -> kind.label() + ": " + counts.get(kind))
+                                .collect(java.util.stream.Collectors.joining("<br>"))
+                        + "<br><br>Archived rows keep their history. "
+                        + (deletes ? "<b>Deleted rows cannot be recovered.</b>" : "Nothing is deleted.")
+                        + "</body></html>",
+                menuLabel, JOptionPane.YES_NO_OPTION, deletes ? JOptionPane.WARNING_MESSAGE : JOptionPane.QUESTION_MESSAGE);
+        if (choice != JOptionPane.YES_OPTION) {
+            gateway.actionCanceled(menuLabel);
+            return;
+        }
+        gateway.log(PortfolioActionsSupport.BulkAction.CLEAN_UP_GRIDS.logPrefix() + " cleaning " + targets.size()
+                + " row(s): " + kinds.stream().map(kind -> kind.name() + "=" + byKind.get(kind).size())
+                .collect(java.util.stream.Collectors.joining(", ")));
+        runBulkAction(PortfolioActionsSupport.BulkAction.CLEAN_UP_GRIDS, targets, () -> cleanUpTargets(kinds, byKind));
     }
 
-    void handleRemoveInactiveList() {
-        PortfolioActionsSupport.BulkAction action = PortfolioActionsSupport.BulkAction.REMOVE_INACTIVE_LIST;
-        List<ManagedStrategy> targets = support.filterTargets(strategiesFor(action), action);
-        if (!confirmBulkAction(action, targets)) {
-            return;
+    PortfolioActionsSupport.BatchResult cleanUpTargets(
+            java.util.Set<CleanUpGridsSelection.Kind> kinds,
+            java.util.Map<CleanUpGridsSelection.Kind, List<ManagedStrategy>> byKind
+    ) {
+        List<String> successes = new ArrayList<>();
+        List<String> failures = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        for (CleanUpGridsSelection.Kind kind : CleanUpGridsSelection.Kind.values()) {
+            if (!kinds.contains(kind)) {
+                continue;
+            }
+            List<ManagedStrategy> rows = byKind.get(kind);
+            PortfolioActionsSupport.BatchResult result = switch (kind) {
+                case NEVER_PLACED -> deleteNeverPlacedTargets(rows);
+                case FINISHED -> archiveClosedTargets(rows, "Archived by Clean Up Grids: finished trade holding nothing");
+                case NOTHING_HELD -> archiveTargets(rows,
+                        "Archived by Clean Up Grids: no shares held at the broker and no order working");
+            };
+            successes.addAll(result.successes());
+            failures.addAll(result.failures());
+            skipped.addAll(result.skipped());
         }
-
-        runBulkAction(action, targets, () -> archiveTargets(targets, "Archived by Remove Inactive List portfolio action"));
+        return new PortfolioActionsSupport.BatchResult(successes, failures, skipped);
     }
 
-    void handleCleanAllExpired() {
-        PortfolioActionsSupport.BulkAction action = PortfolioActionsSupport.BulkAction.CLEAN_ALL_EXPIRED;
-        List<ManagedStrategy> targets = support.filterTargets(strategiesFor(action), action);
-        if (!confirmBulkAction(action, targets)) {
-            return;
-        }
-
-        runBulkAction(action, targets, () -> archiveTargets(targets, "Archived by Clean All Expired portfolio action"));
-    }
-
-    void handleCleanInvalidStrategies() {
-        PortfolioActionsSupport.BulkAction action = PortfolioActionsSupport.BulkAction.CLEAN_INVALID;
-        List<ManagedStrategy> targets = support.filterTargets(strategiesFor(action), action);
-        if (!confirmBulkAction(action, targets)) {
-            return;
-        }
-
-        runBulkAction(action, targets, () -> deleteLocalTradeHistoryTargets(targets));
+    /** Pending recommendations and rows cancelled by the operator go through the grid delete; invalid records through the history delete. */
+    private PortfolioActionsSupport.BatchResult deleteNeverPlacedTargets(List<ManagedStrategy> rows) {
+        List<ManagedStrategy> invalid = rows.stream().filter(PortfolioActionMatchers::isInvalidLocalRecord).toList();
+        List<ManagedStrategy> cleanable = rows.stream().filter(entry -> !invalid.contains(entry)).toList();
+        PortfolioActionsSupport.BatchResult first = cleanable.isEmpty()
+                ? new PortfolioActionsSupport.BatchResult(List.of(), List.of()) : deleteCleanableGridTargets(cleanable);
+        PortfolioActionsSupport.BatchResult second = invalid.isEmpty()
+                ? new PortfolioActionsSupport.BatchResult(List.of(), List.of()) : deleteLocalTradeHistoryTargets(invalid);
+        List<String> successes = new ArrayList<>(first.successes());
+        successes.addAll(second.successes());
+        List<String> failures = new ArrayList<>(first.failures());
+        failures.addAll(second.failures());
+        List<String> skipped = new ArrayList<>(first.skipped());
+        skipped.addAll(second.skipped());
+        return new PortfolioActionsSupport.BatchResult(successes, failures, skipped);
     }
 
     void handleDeleteAllPaperModeEntries() {

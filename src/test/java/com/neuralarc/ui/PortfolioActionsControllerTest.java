@@ -656,7 +656,7 @@ class PortfolioActionsControllerTest {
     }
 
     @Test
-    void removeAllClosedPositionsIsOfferedUnderGridCleanUp() {
+    void oneCleanUpGridsActionReplacesTheFiveOverlappingOnes() {
         FakeGateway gateway = new FakeGateway(new BlockingRepositionService());
         PortfolioActionsController controller = new PortfolioActionsController(gateway);
 
@@ -665,12 +665,108 @@ class PortfolioActionsControllerTest {
                 .findFirst()
                 .orElseThrow();
 
-        PortfolioActionsMenu.Entry removeClosed = cleanUp.entries().stream()
-                .filter(entry -> entry.label().equals("Remove All Closed Positions"))
-                .findFirst()
-                .orElseThrow();
-        assertTrue(removeClosed.description().toLowerCase(java.util.Locale.ROOT).contains("history"),
-                "the description must say history is kept");
+        assertEquals(List.of("Clean Up Grids…"), cleanUp.entries().stream().map(PortfolioActionsMenu.Entry::label).toList());
+        String description = cleanUp.entries().get(0).description().toLowerCase(java.util.Locale.ROOT);
+        assertTrue(description.contains("history is kept"), "the description must say history is kept");
+        List<String> allLabels = controller.menuGroups().stream().flatMap(group -> group.entries().stream())
+                .map(PortfolioActionsMenu.Entry::label).toList();
+        for (String retired : List.of("Remove All Closed Positions", "Remove Inactive List", "Clean All Expired",
+                "Clean Pending and Cancelled Rows", "Clean Invalid Strategies")) {
+            assertFalse(allLabels.contains(retired), retired + " is folded into Clean Up Grids");
+        }
+    }
+
+    private static ManagedStrategy holdingNothing(String symbol) {
+        // Active in name and recorded as bought, but the broker holds no shares: the MOVE / SMX / WFF rows.
+        ManagedStrategy entry = managed(symbol);
+        entry.strategy.setStatus(StrategyStatus.ACTIVE);
+        entry.strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_FILLED);
+        entry.strategy.setLatestOrderStatus("filled");
+        return entry;
+    }
+
+    private static ManagedStrategy finishedTrade(String symbol) {
+        ManagedStrategy entry = managed(symbol);
+        entry.strategy.setStatus(StrategyStatus.COMPLETED);
+        entry.strategy.setCurrentState(StrategyLifecycleState.COMPLETED);
+        entry.strategy.setLatestOrderStatus("filled");
+        return entry;
+    }
+
+    private static ManagedStrategy cancelledByUser(String symbol) {
+        ManagedStrategy entry = managed(symbol);
+        entry.strategy.setStatus(StrategyStatus.PAUSED);
+        entry.strategy.setCurrentState(StrategyLifecycleState.PAUSED);
+        entry.strategy.setPauseReason(com.neuralarc.model.PauseReason.MANUAL_LIMIT_BUY_CANCELED);
+        entry.strategy.setLatestOrderStatus("canceled");
+        return entry;
+    }
+
+    @Test
+    void cleanUpGridsArchivesTheTickedKindsInOneRunAndDeletesNothingUnticked() throws Exception {
+        FakeGateway gateway = new FakeGateway(new BlockingRepositionService());
+        gateway.current = List.of(holdingNothing("MOVE"), holdingNothing("SMX"), finishedTrade("AMZN"), cancelledByUser("ZS"));
+        gateway.cleanUpChoice = Optional.of(java.util.EnumSet.of(
+                CleanUpGridsSelection.Kind.FINISHED, CleanUpGridsSelection.Kind.NOTHING_HELD));
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+        controller.setBatchPauseMillis(0L);
+
+        controller.handleCleanUpGrids();
+
+        assertTrue(gateway.progress.awaitFinish());
+        assertEquals(3, gateway.progress.total, "one window for the whole run");
+        assertEquals(List.of("AMZN-id", "MOVE-id", "SMX-id"), gateway.archivedStrategyIds.stream().sorted().toList());
+        assertTrue(gateway.cleanedGridStrategyIds.isEmpty(), "the cancelled row was not ticked, so it is not deleted");
+    }
+
+    @Test
+    void cleanUpGridsDeletesNeverPlacedRowsOnlyWhenTheyAreTicked() throws Exception {
+        FakeGateway gateway = new FakeGateway(new BlockingRepositionService());
+        gateway.current = List.of(cancelledByUser("ZS"), cancelledByUser("WFF"), holdingNothing("MOVE"));
+        gateway.cleanUpChoice = Optional.of(java.util.EnumSet.of(CleanUpGridsSelection.Kind.NEVER_PLACED));
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+        controller.setBatchPauseMillis(0L);
+
+        controller.handleCleanUpGrids();
+
+        assertTrue(gateway.progress.awaitFinish());
+        assertEquals(List.of("WFF-id", "ZS-id"), gateway.cleanedGridStrategyIds.stream().sorted().toList());
+        assertTrue(gateway.archivedStrategyIds.isEmpty(), "the empty active row was not ticked");
+    }
+
+    @Test
+    void cleanUpGridsDoesNothingWhenTheOperatorBacksOut() {
+        FakeGateway gateway = new FakeGateway(new BlockingRepositionService());
+        gateway.current = List.of(holdingNothing("MOVE"));
+        gateway.cleanUpChoice = Optional.empty();
+
+        new PortfolioActionsController(gateway).handleCleanUpGrids();
+
+        assertTrue(gateway.archivedStrategyIds.isEmpty());
+        assertTrue(gateway.cleanedGridStrategyIds.isEmpty());
+    }
+
+    @Test
+    void cleanUpGridsDoesNothingWhenTheOperatorDeclinesTheConfirmation() {
+        FakeGateway gateway = new FakeGateway(new BlockingRepositionService());
+        gateway.current = List.of(holdingNothing("MOVE"));
+        gateway.cleanUpChoice = Optional.of(java.util.EnumSet.of(CleanUpGridsSelection.Kind.NOTHING_HELD));
+        gateway.confirmChoice = javax.swing.JOptionPane.NO_OPTION;
+
+        new PortfolioActionsController(gateway).handleCleanUpGrids();
+
+        assertTrue(gateway.archivedStrategyIds.isEmpty());
+    }
+
+    @Test
+    void cleanUpGridsSaysSoWhenThereIsNothingToClean() {
+        FakeGateway gateway = new FakeGateway(new BlockingRepositionService());
+        gateway.current = List.of(managedWithPosition("AAPL", 10, "8.00", "9.00"));
+
+        new PortfolioActionsController(gateway).handleCleanUpGrids();
+
+        assertEquals(1, gateway.shownMessages.size());
+        assertTrue(gateway.shownMessages.get(0).contains("nothing to clean up"));
     }
 
     @Test
@@ -970,6 +1066,7 @@ class PortfolioActionsControllerTest {
         private final java.util.List<String> updatedStrategyIds = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         private Optional<ThresholdSellSelection> thresholdChoice = Optional.empty();
         private Optional<java.util.Set<CancelBuyOrdersSelection.Kind>> cancelBuyChoice = Optional.empty();
+        private Optional<java.util.Set<CleanUpGridsSelection.Kind>> cleanUpChoice = Optional.empty();
         private java.util.List<com.neuralarc.api.AlpacaOrderData> brokerHistory = java.util.List.of();
         private final java.util.List<com.neuralarc.model.StrategyOrder> savedOrders = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         private Optional<List<BrokerFillReconciler.Proposal>> reconcileChoice = Optional.empty();
@@ -1082,6 +1179,10 @@ class PortfolioActionsControllerTest {
         @Override public Optional<java.util.Set<CancelBuyOrdersSelection.Kind>> chooseCancelBuyOrders(
                 java.util.Map<CancelBuyOrdersSelection.Kind, Integer> counts) {
             return cancelBuyChoice;
+        }
+        @Override public Optional<java.util.Set<CleanUpGridsSelection.Kind>> chooseCleanUpGrids(
+                java.util.Map<CleanUpGridsSelection.Kind, Integer> counts) {
+            return cleanUpChoice;
         }
         @Override public Optional<ThresholdSellSelection> chooseThresholdSell(List<ManagedStrategy> scope) {
             return thresholdChoice;

@@ -145,26 +145,11 @@ final class PortfolioActionsMenuBuilder {
                                 controller::handleCancelAllStopLosses)
                 )),
                 new PortfolioActionsMenu.Group("Clean Up Grids", "icons/delete.svg", List.of(
-                        new PortfolioActionsMenu.Entry("Remove All Closed Positions",
-                                "Archive finished trades so the grids show only live work; history keeps every fill.",
+                        new PortfolioActionsMenu.Entry("Clean Up Grids…",
+                                "Pick what to clear off the grids, with counts: finished trades and rows holding nothing"
+                                        + " at the broker are archived (history is kept); rows that never reached the broker are deleted.",
                                 "icons/delete.svg",
-                                controller::handleRemoveClosedPositions),
-                        new PortfolioActionsMenu.Entry("Remove Inactive List",
-                                "Archive completed and user-canceled rows out of Current Strategies.",
-                                "icons/delete.svg",
-                                controller::handleRemoveInactiveList),
-                        new PortfolioActionsMenu.Entry("Clean All Expired",
-                                "Archive rows whose broker order expired without filling.",
-                                "icons/delete.svg",
-                                controller::handleCleanAllExpired),
-                        new PortfolioActionsMenu.Entry("Clean Pending and Cancelled Rows",
-                                "Delete rows waiting to place a base buy and rows you cancelled, in one sweep.",
-                                "icons/delete.svg",
-                                controller::handleCleanPendingAndCanceled),
-                        new PortfolioActionsMenu.Entry("Clean Invalid Strategies",
-                                "Delete local rows the broker has no matching order or position for.",
-                                "icons/delete.svg",
-                                controller::handleCleanInvalidStrategies)
+                                controller::handleCleanUpGrids)
                 )),
                 new PortfolioActionsMenu.Group("History & Local Data", "icons/delete.svg", List.of(
                         new PortfolioActionsMenu.Entry("Reconcile from Broker Fills",

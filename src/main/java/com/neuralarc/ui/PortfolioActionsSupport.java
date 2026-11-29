@@ -565,6 +565,32 @@ final class PortfolioActionsSupport {
                 return "Placed";
             }
         },
+        CLEAN_UP_GRIDS("Clean Up Grids") {
+            @Override
+            boolean matches(ManagedStrategy entry) {
+                return CleanUpGridsSelection.classify(entry).isPresent();
+            }
+
+            @Override
+            String confirmHeading(int count) {
+                return "Clean " + count + " row(s) off the grids?";
+            }
+
+            @Override
+            String confirmDetail() {
+                return "Finished and empty rows are archived and keep their history; rows that never reached the broker are deleted.";
+            }
+
+            @Override
+            String emptyMessage() {
+                return "There is nothing to clean up: no finished, empty or never-placed rows.";
+            }
+
+            @Override
+            String resultSuccessLabel() {
+                return "Cleaned";
+            }
+        },
         CLEAN_PENDING_AND_CANCELED("Clean Pending and Cancelled Rows") {
             @Override
             boolean matches(ManagedStrategy entry) {

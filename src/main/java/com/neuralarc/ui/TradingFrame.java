@@ -1069,6 +1069,12 @@ public class TradingFrame extends JFrame {
       }
 
       @Override
+      public Optional<java.util.Set<CleanUpGridsSelection.Kind>> chooseCleanUpGrids(
+          java.util.Map<CleanUpGridsSelection.Kind, Integer> counts) {
+        return CleanUpGridsDialog.show(TradingFrame.this, counts);
+      }
+
+      @Override
       public Optional<ThresholdSellSelection> chooseThresholdSell(List<ManagedStrategy> scope) {
         return TradingFrame.this.chooseThresholdSell(scope);
       }
