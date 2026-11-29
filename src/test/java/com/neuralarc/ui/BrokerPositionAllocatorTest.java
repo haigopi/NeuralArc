@@ -161,4 +161,38 @@ class BrokerPositionAllocatorTest {
                 BrokerPositionAllocator.allocate(7, List.of(claims.get(1), claims.get(0)))
         );
     }
+
+    @Test
+    void sharesNobodyClaimsGoToTheActiveRowNotTheOldestFinishedOne() {
+        // MOVE / SMX / WFF / ONEN / PPCB: the broker holds shares, the newly adopted active row owns no orders,
+        // and an older COMPLETED row on the same symbol used to receive them - so the visible row showed 0 shares.
+        Map<String, Integer> allocation = BrokerPositionAllocator.allocate(2, List.of(
+                new BrokerPositionAllocator.Claim("finished-history-row", 0, OLDER, false, true),
+                new BrokerPositionAllocator.Claim("adopted-active-row", 0, NEWER, false, false)
+        ));
+
+        assertEquals(2, allocation.get("adopted-active-row"));
+        assertEquals(0, allocation.get("finished-history-row"));
+    }
+
+    @Test
+    void aFinishedRowStillGetsSharesWhenNoActiveRowExists() {
+        Map<String, Integer> allocation = BrokerPositionAllocator.allocate(2, List.of(
+                new BrokerPositionAllocator.Claim("finished", 0, OLDER, false, true),
+                new BrokerPositionAllocator.Claim("archived", 0, NEWER, true, false)
+        ));
+
+        assertEquals(2, allocation.get("finished"), "better a finished row the grid may draw than a hidden one");
+    }
+
+    @Test
+    void anActiveRowsOwnOrdersStillComeFirst() {
+        Map<String, Integer> allocation = BrokerPositionAllocator.allocate(5, List.of(
+                new BrokerPositionAllocator.Claim("finished-with-claim", 3, OLDER, false, true),
+                new BrokerPositionAllocator.Claim("active-no-claim", 0, NEWER, false, false)
+        ));
+
+        assertEquals(3, allocation.get("finished-with-claim"), "a row's own filled orders are honoured first");
+        assertEquals(2, allocation.get("active-no-claim"), "the surplus goes to the active row");
+    }
 }

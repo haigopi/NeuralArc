@@ -11,6 +11,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -287,5 +288,36 @@ class RuleTriggeredHistoryPresenterTest {
         assertTrue(!label.contains("poll ok"));
         assertTrue(label.indexOf("Waiting for funds") < label.indexOf("Stood down")
                 && label.indexOf("Stood down") < label.indexOf("Re-armed"), "oldest first");
+    }
+
+    @Test
+    void fourSeparateOrdersOfTheSameSizeAreToldApartByTheirBrokerId() {
+        Instant t = Instant.parse("2026-10-12T19:45:00Z");
+        List<StrategyOrder> orders = new java.util.ArrayList<>();
+        for (String brokerId : new String[]{"b7bf830e-9eaa-4476", "cee3aee7-aac2-4140", "baf5d12f-ba50-4c48", "c90d5eba-bfed-4991"}) {
+            orders.add(new StrategyOrder("o-" + brokerId, "s1", StrategyStage.BASE_BUY, brokerId, "c-" + brokerId, "EDRY",
+                    StrategyOrderSide.BUY, StrategyOrderType.LIMIT, new BigDecimal("48.74"), BigDecimal.ZERO,
+                    new BigDecimal("10"), new BigDecimal("10"), new BigDecimal("48.74"), StrategyOrderStatus.FILLED,
+                    t.minusSeconds(60), t, t, "{}"));
+        }
+
+        String label = new RuleTriggeredHistoryPresenter().buildLabel("Current", orders, instant -> instant.toString());
+
+        for (String shortId : new String[]{"b7bf830e", "cee3aee7", "baf5d12f", "c90d5eba"}) {
+            assertTrue(label.contains("filled @ $48.74/10") && label.contains("(order " + shortId + ")"), shortId + " in " + label);
+        }
+    }
+
+    @Test
+    void anOrderWithNoBrokerIdAddsNothing() {
+        StrategyOrder local = new StrategyOrder("o1", "s1", StrategyStage.BASE_BUY, "", "c1", "EDRY",
+                StrategyOrderSide.BUY, StrategyOrderType.LIMIT, new BigDecimal("1"), BigDecimal.ZERO, new BigDecimal("1"),
+                BigDecimal.ZERO, BigDecimal.ZERO, StrategyOrderStatus.SUBMITTED, Instant.now(), Instant.now(), null, "{}");
+
+        assertEquals("", RuleTriggeredHistoryPresenter.orderRef(local));
+        assertEquals("", RuleTriggeredHistoryPresenter.orderRef(null));
+        assertEquals(" (order abc)", RuleTriggeredHistoryPresenter.orderRef(new StrategyOrder("o2", "s1", StrategyStage.BASE_BUY,
+                "abc", "c2", "EDRY", StrategyOrderSide.BUY, StrategyOrderType.LIMIT, BigDecimal.ONE, BigDecimal.ZERO,
+                BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ZERO, StrategyOrderStatus.SUBMITTED, Instant.now(), Instant.now(), null, "{}")));
     }
 }

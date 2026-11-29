@@ -26,7 +26,7 @@ final class CollapsibleSectionPanel extends JPanel {
     private static final String COLLAPSED_MARKER = "▸ ";
     private static final int TITLE_CLICK_HEIGHT = 24;
 
-    private final String title;
+    private String title;
     private final TitledBorder titledBorder;
     private final JComponent content;
     private boolean collapsed;
@@ -64,6 +64,26 @@ final class CollapsibleSectionPanel extends JPanel {
         });
         add(content, BorderLayout.CENTER);
         setCollapsed(false);
+    }
+
+    /**
+     * Changes the heading after construction - for sections whose heading names what they are showing,
+     * such as the selected position. The panel keeps its own copy of the text, so changing the label it
+     * was built from has no effect.
+     */
+    void setTitle(String newTitle) {
+        String safe = newTitle == null ? "" : newTitle;
+        if (safe.equals(title)) {
+            return;
+        }
+        this.title = safe;
+        titledBorder.setTitle((collapsed ? COLLAPSED_MARKER : EXPANDED_MARKER) + title);
+        repaint();
+    }
+
+    /** The heading as drawn, including the expand/collapse marker. */
+    String displayedTitle() {
+        return titledBorder.getTitle();
     }
 
     boolean isCollapsed() {

@@ -415,6 +415,12 @@ public class StrategyDialog extends JDialog {
 
         content.add(strategySection);
         content.add(Box.createVerticalStrut(SECTION_GAP));
+        profitControlsPanel.setBasePriceSupplier(() -> new BigDecimal(basePriceField.getText().trim()));
+        basePriceField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { profitControlsPanel.refreshActivationPreview(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { profitControlsPanel.refreshActivationPreview(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { profitControlsPanel.refreshActivationPreview(); }
+        });
         content.add(profitControlsPanel);
         content.add(Box.createVerticalStrut(SECTION_GAP));
         content.add(riskPanel);
@@ -1223,6 +1229,21 @@ public class StrategyDialog extends JDialog {
                         "Invalid Profit Controls",
                         JOptionPane.WARNING_MESSAGE);
                 return;
+            }
+            // An activation value that is valid but probably not what was meant (it arms at +67%, say) is
+            // shown in prices and confirmed before it is saved.
+            java.util.List<String> activationWarnings = profitControlsPanel.activationWarnings();
+            if (!activationWarnings.isEmpty()) {
+                int choice = JOptionPane.showConfirmDialog(this,
+                        "<html><body style='width:420px'><b>Check the Profit Activation threshold.</b><br><br>"
+                                + String.join("<br><br>", activationWarnings)
+                                + "<br><br>Save it as it is?</body></html>",
+                        "Confirm Profit Activation",
+                        JOptionPane.YES_NO_OPTION,
+                        JOptionPane.WARNING_MESSAGE);
+                if (choice != JOptionPane.YES_OPTION) {
+                    return;
+                }
             }
             if (profitControlModeFromUI == ProfitControlMode.AUTOMATIC_STOP_SELL
                     && profitControlsPanel.getTrailingValue().compareTo(BigDecimal.ZERO) <= 0) {

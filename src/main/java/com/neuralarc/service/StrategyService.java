@@ -1219,6 +1219,20 @@ public class StrategyService {
                 }
             }
         }
+        // The open-orders list can miss a live order (queued for the next session, or a list that could not be
+        // read). Cancelling only what the list shows would leave such an order working at the broker while its
+        // record is marked cancelled and a replacement goes out - two orders, both filling. So every order the
+        // app still believes is working is cancelled by its own id as well.
+        for (StrategyOrder local : own) {
+            if (!local.isPending() || local.alpacaOrderId() == null || local.alpacaOrderId().isBlank()) {
+                continue;
+            }
+            if (alpacaClient.cancelOrder(local.alpacaOrderId())) {
+                canceledAny = true;
+                local.setStatus(StrategyOrderStatus.CANCELED);
+                orderRepository.save(local);
+            }
+        }
         if (canceledAny) {
             stateMachine.transition(strategy, strategy.currentState(), StrategyEventType.ORDER_STATUS_UPDATED,
                     "Open Alpaca orders canceled for this position " + strategy.symbol(), "{}");
@@ -1531,6 +1545,10 @@ public class StrategyService {
             return StrategyCreationResult.failed("Expired order is not eligible for automatic resubmission");
         }
 
+        // An entry the broker still has working must not be re-posted: both would fill.
+        if (strategyEngine.hasLiveBrokerOrder(orderRepository.findByStrategyId(strategy.id()))) {
+            return StrategyCreationResult.failed("An earlier order for this entry is still working at the broker; not placing another");
+        }
         cancelPendingLocalOrders(strategy);
         strategy.setStatus(StrategyStatus.ACTIVE);
         strategy.setCurrentState(StrategyLifecycleState.CREATED);

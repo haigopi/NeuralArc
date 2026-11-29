@@ -98,6 +98,10 @@ final class ManualBuyOrderSubmitter {
             return StrategyService.StrategyCreationResult.failed("Only active or paused strategies can submit a manual buy");
         }
 
+        if (isRepeatOfJustPlacedManualBuy(strategy.id(), quantity, limitPrice, orderType)) {
+            return StrategyService.StrategyCreationResult.failed(
+                    "The same manual buy was placed a moment ago; not sending it twice");
+        }
         String clientOrderId = StrategyService.buildClientOrderId(strategy, StrategyStage.MANUAL_BUY, workspaceCodeResolver);
         AlpacaOrderData submitted;
         try {
@@ -230,5 +234,20 @@ final class ManualBuyOrderSubmitter {
                 .replace("\"", "\\\"")
                 .replace("\n", "\\n")
                 .replace("\r", "\\r");
+    }
+
+    /** How long an identical working manual buy counts as a double click rather than a deliberate second one. */
+    static final java.time.Duration DOUBLE_SUBMIT_WINDOW = java.time.Duration.ofSeconds(10);
+
+    private boolean isRepeatOfJustPlacedManualBuy(String strategyId, int quantity, BigDecimal limitPrice, StrategyOrderType orderType) {
+        Instant cutoff = Instant.now().minus(DOUBLE_SUBMIT_WINDOW);
+        return orderRepository.findByStrategyId(strategyId).stream()
+                .filter(order -> order.stage() == StrategyStage.MANUAL_BUY && order.isPending())
+                .filter(order -> order.orderType() == orderType)
+                .filter(order -> order.requestedQuantity() != null
+                        && order.requestedQuantity().compareTo(BigDecimal.valueOf(quantity)) == 0)
+                .filter(order -> orderType != StrategyOrderType.LIMIT
+                        || (order.limitPrice() != null && limitPrice != null && order.limitPrice().compareTo(limitPrice) == 0))
+                .anyMatch(order -> order.submittedAt() != null && order.submittedAt().isAfter(cutoff));
     }
 }

@@ -29,15 +29,21 @@ final class BrokerPositionAllocator {
      * One strategy's own view of what it holds on a symbol.
      *
      * @param hidden whether the grid never draws this row, so unclaimed shares should not rest here
+     * @param settled whether the row is finished (completed): it is history, so an active row on the same
+     *                symbol is a better home for shares the broker holds than the oldest finished one
      */
-    record Claim(String strategyId, int localShares, Instant createdAt, boolean hidden) {
+    record Claim(String strategyId, int localShares, Instant createdAt, boolean hidden, boolean settled) {
         Claim {
             localShares = Math.max(0, localShares);
             createdAt = createdAt == null ? Instant.EPOCH : createdAt;
         }
 
         Claim(String strategyId, int localShares, Instant createdAt) {
-            this(strategyId, localShares, createdAt, false);
+            this(strategyId, localShares, createdAt, false, false);
+        }
+
+        Claim(String strategyId, int localShares, Instant createdAt, boolean hidden) {
+            this(strategyId, localShares, createdAt, hidden, false);
         }
     }
 
@@ -61,10 +67,7 @@ final class BrokerPositionAllocator {
         if (brokerShares < 0) {
             // A short is not divided between rows the way a long holding is: nothing was bought to
             // claim a part of it. It belongs whole to one row, and to one the grid actually draws.
-            Claim shortHolder = ordered.stream()
-                    .filter(claim -> !claim.hidden())
-                    .findFirst()
-                    .orElse(ordered.getFirst());
+            Claim shortHolder = homeForUnclaimedShares(ordered);
             allocation.put(shortHolder.strategyId(), brokerShares);
             return allocation;
         }
@@ -89,12 +92,21 @@ final class BrokerPositionAllocator {
             // draws rather than dropping it, so portfolio totals still match the broker and the
             // shares are actually visible. Only when every row is hidden does it fall back to the
             // first, which at least keeps the totals right.
-            Claim primary = ordered.stream()
-                    .filter(claim -> !claim.hidden())
-                    .findFirst()
-                    .orElse(ordered.getFirst());
+            Claim primary = homeForUnclaimedShares(ordered);
             allocation.put(primary.strategyId(), allocation.get(primary.strategyId()) + remaining);
         }
         return allocation;
+    }
+
+    /**
+     * Where shares nobody's orders claim should rest: an active row the grid draws, then a finished one,
+     * then (only when every row is hidden) the first. Handing them to the oldest finished row left the
+     * newly adopted active row showing zero shares and "Base Buy Filled" while the shares sat on a history
+     * row nobody was looking at.
+     */
+    private static Claim homeForUnclaimedShares(List<Claim> ordered) {
+        return ordered.stream().filter(claim -> !claim.hidden() && !claim.settled()).findFirst()
+                .or(() -> ordered.stream().filter(claim -> !claim.hidden()).findFirst())
+                .orElse(ordered.getFirst());
     }
 }

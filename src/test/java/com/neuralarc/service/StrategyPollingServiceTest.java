@@ -367,6 +367,82 @@ class StrategyPollingServiceTest {
         assertTrue(stoodDown.getFirst().message().contains("6%"), "the widened cost band is stated: " + stoodDown.getFirst().message());
     }
 
+    private static StrategyOrder pendingBaseBuy(Strategy strategy, String brokerOrderId) {
+        return new StrategyOrder(UUID.randomUUID().toString(), strategy.id(), StrategyStage.BASE_BUY, brokerOrderId,
+                "client-" + brokerOrderId, "AAPL", StrategyOrderSide.BUY, StrategyOrderType.LIMIT, new BigDecimal("8.00"),
+                BigDecimal.ZERO, new BigDecimal("10"), BigDecimal.ZERO, BigDecimal.ZERO, StrategyOrderStatus.SUBMITTED,
+                Instant.now(), Instant.now(), null, "{}");
+    }
+
+    @Test
+    void aBuyThatTheBrokerStillHasLiveIsNotReplacedJustBecauseTheOpenListMissesIt() {
+        // EDRY: a base buy queued over a weekend did not show in the open-orders list, so the engine
+        // placed another, then another; all four filled at the open and 40 shares were bought, not 10.
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_PLACED);
+        f.strategies.save(strategy);
+        f.orders.save(pendingBaseBuy(strategy, "ord-queued"));
+        f.alpaca.orderById.put("ord-queued", new AlpacaOrderData("ord-queued", "client-ord-queued", "AAPL", "buy",
+                "limit", new BigDecimal("8.00"), BigDecimal.ZERO, BigDecimal.ZERO, "accepted", "{}"));
+        f.alpaca.hiddenFromOpenList.add("ord-queued");
+        f.alpaca.latestPrice = new BigDecimal("8.00");
+        f.alpaca.position = Optional.empty();
+
+        for (int i = 0; i < 3; i++) {
+            f.service.pollStrategy(strategy.id());
+        }
+
+        assertEquals(0, f.alpaca.buySubmissions, "no second order while the first is still live");
+        assertEquals(1, f.orders.findByStrategyId(strategy.id()).stream()
+                .filter(order -> order.stage() == StrategyStage.BASE_BUY).count());
+        assertTrue(f.orders.findByStrategyId(strategy.id()).get(0).isPending(), "the live order stays as it is");
+    }
+
+    @Test
+    void aBuyTheBrokerNoLongerKnowsIsStillReplaced() {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_PLACED);
+        f.strategies.save(strategy);
+        f.orders.save(pendingBaseBuy(strategy, "ord-gone"));   // the broker has no such order
+        f.alpaca.latestPrice = new BigDecimal("8.00");
+        f.alpaca.position = Optional.empty();
+
+        f.service.pollStrategy(strategy.id());
+
+        assertEquals(1, f.alpaca.buySubmissions, "genuinely missing, so it is placed again");
+    }
+
+    @Test
+    void severalThreadsBuyingForTheSameStrategyAtOnceSendOnlyOneOrder() throws Exception {
+        // A poll, an edit and a scheduled reposition can all reach the buy path for one strategy together.
+        Fixture f = new Fixture();
+        StrategyEngine engine = engineFor(f, new RecordingTradeEmailNotificationService(f.settingsService));
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+        holdAt(f, "7.50");
+        int threads = 8;
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            futures.add(pool.submit(() -> {
+                start.await();
+                engine.replaceLossLevelBuy(strategy, StrategyStage.BUY_LIMIT_1);
+                return null;
+            }));
+        }
+        start.countDown();
+        for (java.util.concurrent.Future<?> future : futures) {
+            future.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        pool.shutdownNow();
+
+        assertEquals(1, f.alpaca.buySubmissions, "one order, however many threads asked");
+        assertEquals(1, pendingLevelOne(f, strategy.id()));
+    }
+
     @Test
     void aLossBuyIsNotCancelledWhileThePriceIsStillNearTheLevel() {
         Fixture f = new Fixture();
@@ -2637,6 +2713,8 @@ class StrategyPollingServiceTest {
         Optional<AlpacaPositionData> position = Optional.empty();
         final Map<String, AlpacaPositionData> positionsBySymbol = new ConcurrentHashMap<>();
         final Map<String, AlpacaOrderData> orderById = new HashMap<>();
+        /** Orders the broker still has live but its open-orders list does not show (a queued weekend order, say). */
+        final Set<String> hiddenFromOpenList = new HashSet<>();
         final Map<String, Boolean> overnightEligibleBySymbol = new HashMap<>();
         int positionsBatchCalls;
         int openOrdersBatchCalls;
@@ -2771,6 +2849,7 @@ class StrategyPollingServiceTest {
             return orderById.values().stream()
                     .filter(o -> o.symbol().equalsIgnoreCase(symbol))
                     .filter(this::isOpenOrder)
+                    .filter(o -> !hiddenFromOpenList.contains(o.orderId()))
                     .toList();
         }
 
@@ -2783,7 +2862,8 @@ class StrategyPollingServiceTest {
             openOrderCalls++;
             openOrdersBatchCalls++;
             awaitOpenOrdersGateIfConfigured();
-            return orderById.values().stream().filter(this::isOpenOrder).toList();
+            return orderById.values().stream().filter(this::isOpenOrder)
+                    .filter(o -> !hiddenFromOpenList.contains(o.orderId())).toList();
         }
 
         /** Forces the next shared batch snapshot fetch to fail, so per-strategy resolution falls back

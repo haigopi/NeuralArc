@@ -352,7 +352,14 @@ public final class StrategyTablePresenter {
         }
         if (strategy.status() == StrategyStatus.ACTIVE && isWaitingForNextRule(strategy.currentState())) {
             String activeRule = resolveActiveRuleLabel(strategy, position);
-            String monitoring = activeRule.isBlank() ? lifecycle + " - Monitoring next configured rule" : activeRule;
+            // A row recorded as holding shares while the broker snapshot shows none must not read as a live
+            // position being watched: its records and the broker disagree, and the label says so.
+            boolean knownEmpty = position != null && position.getTotalShares() <= 0;
+            String monitoring = activeRule.isBlank()
+                    ? (knownEmpty
+                    ? "No shares held at the broker (recorded as " + lifecycle + ")"
+                    : lifecycle + " - Monitoring next configured rule")
+                    : activeRule;
             return monitoring + averagedInDescription(strategy, position)
                     + UntrackedShares.note(untrackedSharesResolver.applyAsInt(strategy));
         }

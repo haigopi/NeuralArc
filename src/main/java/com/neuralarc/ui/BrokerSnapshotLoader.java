@@ -167,7 +167,8 @@ final class BrokerSnapshotLoader {
                             strategy.id(),
                             localShareClaim == null ? 0 : localShareClaim.applyAsInt(strategy),
                             strategy.createdAt(),
-                            StrategyRowVisibility.hiddenFromCurrentTab(strategy)))
+                            StrategyRowVisibility.hiddenFromCurrentTab(strategy),
+                            strategy.status() == com.neuralarc.model.StrategyStatus.COMPLETED))
                     .toList();
             allocation.putAll(BrokerPositionAllocator.allocate(brokerShares, claims));
         }

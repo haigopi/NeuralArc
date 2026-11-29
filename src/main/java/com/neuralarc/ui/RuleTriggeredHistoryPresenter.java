@@ -183,17 +183,17 @@ final class RuleTriggeredHistoryPresenter {
         java.util.ArrayList<HistoryEntry> entries = new java.util.ArrayList<>();
         String label = stageLabel(order.stage(), order.side());
         entries.add(entry(order.submittedAt(), timestampFormatter,
-                label + " placed" + orderPrice(order.limitPrice(), order.stopPrice(), order.requestedQuantity()),
+                label + " placed" + orderPrice(order.limitPrice(), order.stopPrice(), order.requestedQuantity()) + orderRef(order),
                 false));
 
         if (order.status() == StrategyOrderStatus.PARTIALLY_FILLED && positive(order.filledQuantity())) {
             entries.add(entry(order.updatedAt(), timestampFormatter,
-                    label + " partially filled" + fillPrice(order) + averagedInSuffix(order, runningAverage),
+                    label + " partially filled" + fillPrice(order) + averagedInSuffix(order, runningAverage) + orderRef(order),
                     false));
         } else if (order.status() == StrategyOrderStatus.FILLED) {
             String completion = order.side() == StrategyOrderSide.SELL ? "sold" : "filled";
             entries.add(entry(order.filledAt() == null ? order.updatedAt() : order.filledAt(), timestampFormatter,
-                    label + " " + completion + fillPrice(order) + averagedInSuffix(order, runningAverage),
+                    label + " " + completion + fillPrice(order) + averagedInSuffix(order, runningAverage) + orderRef(order),
                     false));
         } else if (order.status() == StrategyOrderStatus.CANCELED
                 || order.status() == StrategyOrderStatus.REJECTED
@@ -203,6 +203,16 @@ final class RuleTriggeredHistoryPresenter {
                     true));
         }
         return entries;
+    }
+
+    /**
+     * The broker's id for the order, shortened, so two fills of the same size at the same price - four
+     * orders for 10 shares each - can be told apart as separate orders instead of looking like one
+     * fill repeated.
+     */
+    static String orderRef(StrategyOrder order) {
+        String id = order == null || order.alpacaOrderId() == null ? "" : order.alpacaOrderId().trim();
+        return id.isEmpty() ? "" : " (order " + id.substring(0, Math.min(8, id.length())) + ")";
     }
 
     /**

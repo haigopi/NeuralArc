@@ -157,7 +157,15 @@ public class HttpAlpacaClient implements AlpacaClient {
         }
         String endpoint = tradingBaseUrl + "/v2/orders/" + orderId;
         HttpRequest request = baseRequest(endpoint).GET().build();
-        return executeJson(request).map(this::toOrderData);
+        HttpResponse<String> response = sendReadWithRetry(request, "getOrder");
+        if (response.statusCode() == 404) {
+            // The one answer that really means "the broker has no such order".
+            return Optional.empty();
+        }
+        // Anything else that is not a success is "could not find out", never "no such order": treating a
+        // rate limit as a missing order is what made the engine place a replacement for a live order.
+        requireSuccess(response, "order " + orderId);
+        return Optional.of(toOrderData(parseObject(response.body())));
     }
 
     @Override

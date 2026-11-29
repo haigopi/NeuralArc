@@ -52,6 +52,8 @@ public class ProfitControlsPanel extends JPanel {
     // Shared profit activation fields for Automatic Stop Sell and Profit Hold.
     private final JComboBox<ThresholdType> thresholdTypeBox = new JComboBox<>(ThresholdType.values());
     private final JTextField thresholdValueField = new JTextField(FIELD_COLUMNS);
+    private final javax.swing.JLabel activationPreview = new javax.swing.JLabel(" ");
+    private java.util.function.Supplier<BigDecimal> basePriceSupplier = () -> BigDecimal.ZERO;
 
     // Automatic Stop Sell fields
     private final JComboBox<TrailingType> trailingTypeBox = new JComboBox<>(TrailingType.values());
@@ -108,6 +110,7 @@ public class ProfitControlsPanel extends JPanel {
         );
         addRow((JPanel) activationPanel.getClientProperty("fields"), "Threshold Type:", thresholdTypeBox);
         addRow((JPanel) activationPanel.getClientProperty("fields"), "Threshold Value:", thresholdValueField);
+        addRow((JPanel) activationPanel.getClientProperty("fields"), "", activationPreview);
         content.add(activationPanel);
         content.add(Box.createVerticalStrut(FIELD_GAP));
 
@@ -263,6 +266,41 @@ public class ProfitControlsPanel extends JPanel {
         automaticStopSellMode.addActionListener(e -> updateFieldStates());
         profitHoldMode.addActionListener(e -> updateFieldStates());
         profitHoldTypeBox.addActionListener(e -> updateFieldStates());
+        thresholdTypeBox.addActionListener(e -> refreshActivationPreview());
+        thresholdValueField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { refreshActivationPreview(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { refreshActivationPreview(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { refreshActivationPreview(); }
+        });
+    }
+
+    /** Where the activation preview reads the strategy's base buy price from. */
+    public void setBasePriceSupplier(java.util.function.Supplier<BigDecimal> supplier) {
+        this.basePriceSupplier = supplier == null ? () -> BigDecimal.ZERO : supplier;
+        refreshActivationPreview();
+    }
+
+    /** The threshold in prices, so "3.06" is read as "arms at $7.62" rather than mistaken for a price. */
+    public void refreshActivationPreview() {
+        ProfitActivationCheck.Result result = checkActivation();
+        activationPreview.setText(result.preview().isBlank() ? " " : "<html><div style='width:360px;'>"
+                + result.preview() + "</div></html>");
+        activationPreview.setForeground(result.hasWarnings() ? new Color(214, 160, 40) : TEXT_MUTED);
+    }
+
+    /** What to confirm with the operator before saving this threshold; empty when it looks ordinary. */
+    public java.util.List<String> activationWarnings() {
+        return checkActivation().warnings();
+    }
+
+    private ProfitActivationCheck.Result checkActivation() {
+        BigDecimal base;
+        try {
+            base = basePriceSupplier.get();
+        } catch (RuntimeException ex) {
+            base = BigDecimal.ZERO;
+        }
+        return ProfitActivationCheck.check(getSelectedMode(), getThresholdType(), getThresholdValue(), base);
     }
 
     private void updateFieldStates() {
@@ -282,6 +320,7 @@ public class ProfitControlsPanel extends JPanel {
         profitHoldPercentField.setEnabled(profitHoldOn && selectedType == ProfitHoldType.PERCENT_TRAILING);
         profitHoldAmountField.setEnabled(profitHoldOn && selectedType == ProfitHoldType.FIXED_AMOUNT_TRAILING);
 
+        refreshActivationPreview();
         // Update status label
         updateStatusLabel();
     }

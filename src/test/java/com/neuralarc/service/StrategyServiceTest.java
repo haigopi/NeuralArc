@@ -320,6 +320,94 @@ class StrategyServiceTest {
         assertEquals(submitted.orderId(), stored.latestAlpacaOrderId());
     }
 
+    private static StrategyOrder pendingOrder(Strategy strategy, StrategyStage stage, String brokerOrderId) {
+        return new StrategyOrder(UUID.randomUUID().toString(), strategy.id(), stage, brokerOrderId, "client-" + brokerOrderId,
+                strategy.symbol(), StrategyOrderSide.BUY, StrategyOrderType.LIMIT, new BigDecimal("8.00"), BigDecimal.ZERO,
+                new BigDecimal("10"), BigDecimal.ZERO, BigDecimal.ZERO, StrategyOrderStatus.SUBMITTED,
+                Instant.now().minusSeconds(3600), Instant.now().minusSeconds(3600), null, "{}");
+    }
+
+    @Test
+    void deletingAStrategyCancelsALiveOrderThatTheOpenOrdersListDoesNotShow() {
+        // Cancelling only what the list shows left a queued order working at the broker, with nothing owning it.
+        InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
+        InMemoryOrderRepository orders = new InMemoryOrderRepository();
+        FakeAlpacaClient alpaca = new FakeAlpacaClient();
+        StrategyService service = service(strategies, orders, new InMemoryEventRepository(), alpaca);
+        Strategy strategy = baseStrategy("AAPL", 10, new BigDecimal("8.00"));
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategies.save(strategy);
+        orders.save(pendingOrder(strategy, StrategyStage.BASE_BUY, "ord-queued"));
+
+        service.delete(strategy.id());
+
+        assertTrue(alpaca.canceledOrderIds.contains("ord-queued"), "cancelled by its own id");
+    }
+
+    @Test
+    void anEntryTheBrokerStillHasLiveIsNotRepostedWhenItsRecordLooksExpired() {
+        InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
+        InMemoryOrderRepository orders = new InMemoryOrderRepository();
+        FakeAlpacaClient alpaca = new FakeAlpacaClient();
+        alpaca.position = Optional.of(new AlpacaPositionData(
+                "AAPL", new BigDecimal("10"), new BigDecimal("8.00"), new BigDecimal("8.50"), "{}"));
+        StrategyService service = service(strategies, orders, new InMemoryEventRepository(), alpaca);
+        Strategy strategy = baseStrategy("AAPL", 10, new BigDecimal("8.00"));
+        strategy.setStatus(StrategyStatus.FAILED);
+        strategy.setCurrentState(StrategyLifecycleState.FAILED);
+        strategy.setLatestOrderStatus("expired");
+        strategy.setLatestAlpacaOrderId("ord-live");
+        strategy.setLastTriggeredRuleType("MANUAL_BUY");
+        strategy.setResubmitOnExpiryEnabled(true);
+        strategies.save(strategy);
+        StrategyOrder pending = pendingOrder(strategy, StrategyStage.MANUAL_BUY, "ord-live");
+        orders.save(pending);
+        alpaca.liveOrdersById.put("ord-live", new AlpacaOrderData("ord-live", "client-ord-live", "AAPL", "buy", "limit",
+                new BigDecimal("8.00"), BigDecimal.ZERO, BigDecimal.ZERO, "accepted", "{}"));
+
+        StrategyService.StrategyCreationResult result = service.repositionExpiredStrategy(strategy.id());
+
+        assertFalse(result.success());
+        assertTrue(result.error().contains("still working at the broker"), result.error());
+        assertEquals(0, alpaca.submittedOrders.size(), "no second order alongside the live one");
+        assertTrue(orders.findByStrategyId(strategy.id()).get(0).isPending(), "the live order's record is untouched");
+    }
+
+    @Test
+    void theSameManualBuyClickedTwiceIsSentOnce() {
+        InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
+        InMemoryOrderRepository orders = new InMemoryOrderRepository();
+        FakeAlpacaClient alpaca = new FakeAlpacaClient();
+        StrategyService service = service(strategies, orders, new InMemoryEventRepository(), alpaca);
+        Strategy strategy = baseStrategy("AAPL", 10, new BigDecimal("8.00"));
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategies.save(strategy);
+
+        StrategyService.StrategyCreationResult first = service.buyMoreAtLimit(strategy.id(), 7, new BigDecimal("8.25"));
+        StrategyService.StrategyCreationResult second = service.buyMoreAtLimit(strategy.id(), 7, new BigDecimal("8.25"));
+
+        assertTrue(first.success());
+        assertFalse(second.success());
+        assertTrue(second.error().contains("not sending it twice"), second.error());
+        assertEquals(1, alpaca.submittedOrders.size());
+    }
+
+    @Test
+    void aDifferentManualBuyIsNotMistakenForADoubleClick() {
+        InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
+        InMemoryOrderRepository orders = new InMemoryOrderRepository();
+        FakeAlpacaClient alpaca = new FakeAlpacaClient();
+        StrategyService service = service(strategies, orders, new InMemoryEventRepository(), alpaca);
+        Strategy strategy = baseStrategy("AAPL", 10, new BigDecimal("8.00"));
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategies.save(strategy);
+
+        assertTrue(service.buyMoreAtLimit(strategy.id(), 7, new BigDecimal("8.25")).success());
+        assertTrue(service.buyMoreAtLimit(strategy.id(), 5, new BigDecimal("8.25")).success(), "another size");
+        assertTrue(service.buyMoreAtLimit(strategy.id(), 7, new BigDecimal("8.10")).success(), "another price");
+        assertEquals(3, alpaca.submittedOrders.size());
+    }
+
     @Test
     void buyMoreAtLimitCanEnableAutoRepositionAfterExpiry() {
         InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
@@ -2452,6 +2540,8 @@ class StrategyServiceTest {
         private Optional<AlpacaPositionData> position = Optional.empty();
         private final List<AlpacaOrderData> openOrders = new ArrayList<>();
         private final List<String> canceledOrderIds = new ArrayList<>();
+        /** Orders the broker still has live that its open-orders list does not show (queued for the next session). */
+        private final Map<String, AlpacaOrderData> liveOrdersById = new LinkedHashMap<>();
         private List<AlpacaPositionData> allPositions = List.of();
         private final List<AlpacaOrderData> submittedOrders = new ArrayList<>();
         private boolean rejectBuyOrdersWithSessionMessage;
@@ -2548,7 +2638,7 @@ class StrategyServiceTest {
         }
 
         @Override
-        public Optional<AlpacaOrderData> getOrder(String orderId) { return Optional.empty(); }
+        public Optional<AlpacaOrderData> getOrder(String orderId) { return Optional.ofNullable(liveOrdersById.get(orderId)); }
 
         @Override
         public List<AlpacaOrderData> getOpenOrders(String symbol) {

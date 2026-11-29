@@ -85,6 +85,29 @@ class HttpAlpacaClientReadFailureTest {
         assertEquals(10, position.get().quantity().intValue());
     }
 
+    private static final String ORDER = "{\"id\":\"ord-1\",\"client_order_id\":\"c1\",\"symbol\":\"EDRY\",\"side\":\"buy\","
+            + "\"type\":\"limit\",\"status\":\"accepted\",\"filled_qty\":\"0\"}";
+
+    @Test
+    void anOrderIsMissingOnlyOnA404() {
+        assertEquals(Optional.empty(), new StubClient(ORDER, 404).getOrder("ord-1"));
+    }
+
+    @Test
+    void anOrderThatCannotBeLookedUpIsAnErrorNotAMissingOrder() {
+        // Reading "could not find out" as "gone" made the engine replace a buy that was still live.
+        assertThrows(BrokerUnavailableException.class, () -> new StubClient(ORDER, 429, 429, 429, 429).getOrder("ord-1"));
+        assertThrows(BrokerUnavailableException.class, () -> new StubClient(ORDER, 503).getOrder("ord-1"));
+    }
+
+    @Test
+    void aLiveOrderIsReadWithItsStatus() {
+        Optional<AlpacaOrderData> order = new StubClient(ORDER, 200).getOrder("ord-1");
+
+        assertTrue(order.isPresent());
+        assertEquals("accepted", order.get().status());
+    }
+
     private static final String ACCOUNT = "{\"buying_power\":\"250.50\",\"cash\":\"900.00\"}";
 
     @Test

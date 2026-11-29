@@ -166,6 +166,36 @@ class StrategyTablePresenterTest {
     }
 
     @Test
+    void aRowRecordedAsFilledWhileTheBrokerShowsNoSharesDoesNotClaimToBeMonitoringAPosition() {
+        Strategy strategy = strategy();
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_FILLED);
+        strategy.setLossBuyLevelsEnabled(false);
+        strategy.setAutomatedStopLossEnabled(false);
+        strategy.setTargetSellEnabled(false);
+        strategy.setProfitControlMode(com.neuralarc.model.ProfitControlMode.NONE);
+
+        String label = presenter.displayStatusLabel(strategy, new Position("MOVE"), false, false, false);
+
+        assertEquals("No shares held at the broker (recorded as Base Buy Filled)", label);
+    }
+
+    @Test
+    void theSameRowWithoutAPositionToCheckKeepsItsUsualLabel() {
+        Strategy strategy = strategy();
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_FILLED);
+        strategy.setLossBuyLevelsEnabled(false);
+        strategy.setAutomatedStopLossEnabled(false);
+        strategy.setTargetSellEnabled(false);
+        strategy.setProfitControlMode(com.neuralarc.model.ProfitControlMode.NONE);
+
+        String label = presenter.displayStatusLabel(strategy, false, false, false);
+
+        assertTrue(label.contains("Monitoring next configured rule"), label);
+    }
+
+    @Test
     void anExitRuleWatchingNothingSaysSo() {
         Strategy strategy = strategy();
         strategy.setStatus(StrategyStatus.ACTIVE);

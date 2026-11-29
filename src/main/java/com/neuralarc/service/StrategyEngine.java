@@ -435,6 +435,31 @@ public class StrategyEngine {
         };
     }
 
+    /**
+     * Whether the broker itself still has this order live or filled. A 404 means it is genuinely gone;
+     * any failure to ask throws, so a poll that cannot find out does nothing rather than guess.
+     */
+    private boolean stillWorkingAtBroker(StrategyOrder order) {
+        if (order.alpacaOrderId() == null || order.alpacaOrderId().isBlank()) {
+            return false; // never reached the broker
+        }
+        Optional<AlpacaOrderData> remote = alpacaClient.getOrder(order.alpacaOrderId());
+        if (remote.isEmpty()) {
+            return false;
+        }
+        String status = BrokerOrderStatusUtil.normalize(remote.get().status());
+        return BrokerOrderStatusUtil.isWaitingForFill(status) || "filled".equals(status);
+    }
+
+    /**
+     * True when any order the app believes is working still is at the broker. A replacement placed while one
+     * is live would fill alongside it, so callers that are about to re-post an entry check this first.
+     * Throws when the broker cannot be asked, so nothing is replaced on a guess.
+     */
+    public boolean hasLiveBrokerOrder(List<StrategyOrder> orders) {
+        return orders != null && orders.stream().anyMatch(order -> order.isPending() && stillWorkingAtBroker(order));
+    }
+
     private boolean ensureRemoteOrderPresence(
             Strategy strategy,
             List<StrategyOrder> orders,
@@ -458,6 +483,18 @@ public class StrategyEngine {
             return false;
         }
 
+        // The broker's open-orders list says none are open, but that list can miss an order that is still
+        // live (a weekend order queued for the next session, or a list that could not be read). Replacing
+        // such an order leaves the old one to fill as well: EDRY bought 40 shares instead of 10 this way,
+        // four orders placed across a weekend all filled at the open. So each order the app believes is
+        // working is checked at the broker first, and one that is still working is simply kept.
+        for (StrategyOrder order : orders) {
+            if (order.isPending() && stillWorkingAtBroker(order)) {
+                logPoll(strategy, "ORDER_RECON", "SKIPPED", "Not replacing " + order.stage()
+                        + " order " + order.alpacaOrderId() + ": the broker still has it working");
+                return false;
+            }
+        }
         boolean updatedLocalOrderState = false;
         for (StrategyOrder order : orders) {
             if (!order.isPending()) {
@@ -1143,7 +1180,32 @@ public class StrategyEngine {
         strategyRepository.save(strategy);
     }
 
+    // One buy decision per strategy at a time, across every engine and thread in the process: a poll, an
+    // edit and a scheduled reposition can all reach this method for the same strategy, and each checks
+    // "is one already working?" before it sends. Without the lock two of them can both answer no.
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock> BUY_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private StrategyOrder submitBuyOrder(
+            Strategy strategy,
+            StrategyStage stage,
+            int quantity,
+            BigDecimal limitPrice,
+            StrategyLifecycleState lifecycleState,
+            String message,
+            boolean enforceTradableSession
+    ) {
+        java.util.concurrent.locks.ReentrantLock lock =
+                BUY_LOCKS.computeIfAbsent(strategy.id(), id -> new java.util.concurrent.locks.ReentrantLock());
+        lock.lock();
+        try {
+            return submitBuyOrderLocked(strategy, stage, quantity, limitPrice, lifecycleState, message, enforceTradableSession);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private StrategyOrder submitBuyOrderLocked(
             Strategy strategy,
             StrategyStage stage,
             int quantity,
@@ -1178,7 +1240,9 @@ public class StrategyEngine {
             }
         }
         // Broker should be the source of truth for whether off-hours orders are accepted.
-        String clientOrderId = idempotentClientOrderId(strategy, stage);
+        // Numbered from the same list the pending check just used, so a second attempt that raced this one
+        // builds the same id and is refused by the broker instead of filling twice.
+        String clientOrderId = idempotentClientOrderId(strategy, stage, currentOrders);
         TimeInForce timeInForce = strategy.timeInForce() == null ? TimeInForce.DAY : strategy.timeInForce();
         AlpacaOrderData submitted = alpacaClient.submitLimitBuyOrder(
                 strategy.symbol(),
@@ -1578,7 +1642,11 @@ public class StrategyEngine {
      * or a restart that lost the local record — collides and is rejected instead of filled twice.
      */
     private String idempotentClientOrderId(Strategy strategy, StrategyStage stage) {
-        int attempt = (int) orderRepository.findByStrategyId(strategy.id()).stream()
+        return idempotentClientOrderId(strategy, stage, orderRepository.findByStrategyId(strategy.id()));
+    }
+
+    private String idempotentClientOrderId(Strategy strategy, StrategyStage stage, List<StrategyOrder> orders) {
+        int attempt = (int) orders.stream()
                 .filter(order -> order.stage() == stage)
                 .count();
         return StrategyService.buildIdempotentClientOrderId(strategy, stage, workspaceCodeResolver, attempt);

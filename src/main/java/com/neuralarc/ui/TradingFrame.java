@@ -239,6 +239,9 @@ public class TradingFrame extends JFrame {
   private final JToggleButton liveViewButton = new JToggleButton("Live");
   private final JLabel positionSectionTitle = new JLabel("Position");
   private final JLabel rulesSectionTitle = new JLabel("Rules Triggered");
+  // The sections draw their own copy of the heading, so these are what must be retitled for the selected row.
+  private CollapsibleSectionPanel positionSection;
+  private CollapsibleSectionPanel rulesSection;
   private final JLabel statusBar = new JLabel("Not connected");
   private final JLabel statusStrategyCount = new JLabel("Strategies 0  Active 0  Inactive 0  History 0");
   private final JLabel pollingSummary = new JLabel("Ready");
@@ -2743,9 +2746,9 @@ public class TradingFrame extends JFrame {
       divider.setBackground(ThemeColors.color("NeuralArc.SplitPane.divider", new Color(189, 198, 210)));
     }
 
-    CollapsibleSectionPanel positionSection = createDetailSection(positionSectionTitle, positionSummary);
+    positionSection = createDetailSection(positionSectionTitle, positionSummary);
     installCopyPopup(positionSection, positionSummary);
-    CollapsibleSectionPanel rulesSection = createDetailSection(rulesSectionTitle, ruleState);
+    rulesSection = createDetailSection(rulesSectionTitle, ruleState);
 
     JPanel detailSectionsPanel = new JPanel();
     detailSectionsPanel.setLayout(new BoxLayout(detailSectionsPanel, BoxLayout.Y_AXIS));
@@ -6721,6 +6724,13 @@ public class TradingFrame extends JFrame {
     refreshActiveCaptureIndicator();
     ManagedStrategy entry = selectedManagedStrategy();
     refreshPositionBarsColumn(entry);
+    String selectedSymbol = entry == null ? null : entry.strategy.symbol();
+    if (positionSection != null) {
+      positionSection.setTitle(DetailSectionTitles.position(selectedSymbol));
+    }
+    if (rulesSection != null) {
+      rulesSection.setTitle(DetailSectionTitles.rules(selectedSymbol));
+    }
     if (entry == null) {
       positionSummary.setText("Position: -");
       ruleState.setText("Rules: -");
@@ -6736,6 +6746,11 @@ public class TradingFrame extends JFrame {
     Optional<StrategyOrder> pendingOrder = latestPendingOrder(strategyOrders);
     StrategyOrder latestOrder = latestOrder(strategyOrders).orElse(null);
 
+    // Which strategy this is, and any others holding the same symbol, so duplicates are not mistaken for one position.
+    String strategyNote = DetailSectionTitles.strategyNote(
+        entry.strategy,
+        strategies.stream().map(managed -> managed.strategy).toList(),
+        this::workspaceNameOrNull);
     if (currentBrokerType == BrokerType.ALPACA && tradingApi != null) {
       Position p = displayedPosition(entry);
       if (p.getTotalShares() == 0 && (pendingOrder.isPresent() || isWaitingForFill(entry.strategy))) {
@@ -6745,16 +6760,14 @@ public class TradingFrame extends JFrame {
         String stockPriceDisplay = p.getLastPrice().compareTo(BigDecimal.ZERO) > 0
             ? p.getLastPrice().toPlainString()
             : "-";
-        positionSummary.setText("[" + entry.strategy.symbol() + "]: Waiting Fill — order submitted to Alpaca"
-            + " (status: " + orderStatus + ", Stock Price=" + stockPriceDisplay + ")");
+        positionSummary.setText(strategyNote + " | " + DetailSectionTitles.waitingFill(orderStatus, p.getLastPrice()));
       } else {
-        positionSummary.setText(String.format(
-            "[%s]: Shares=%d | Stock Price=%s | Avg Cost=%s | MarketValue=%s | Invested=%s | Realized=%s | Unrealized=%s",
-            entry.strategy.symbol(),
-            p.getTotalShares(), p.getLastPrice().toPlainString(), p.getAverageCost(), p.marketValue(), p.totalInvested(), p.getRealizedPnl(), p.unrealizedPnl()));
+        positionSummary.setText(strategyNote + " | " + DetailSectionTitles.figures(
+            p.getTotalShares(), p.getLastPrice(), p.getAverageCost(), p.marketValue(), p.totalInvested(),
+            p.getRealizedPnl(), p.unrealizedPnl()));
       }
     } else {
-      positionSummary.setText("[" + entry.strategy.symbol() + "]: Position data available when broker is connected.");
+      positionSummary.setText(strategyNote + " | " + DetailSectionTitles.BROKER_NOT_CONNECTED);
     }
     String currentRuleSummary = buildRuleTriggeredShortSummary(entry.strategy, entry, latestOrder, pendingOrder.orElse(null));
     // Decisions that placed no order - a loss-level buy stood down or re-armed, a buy waiting for funds -
