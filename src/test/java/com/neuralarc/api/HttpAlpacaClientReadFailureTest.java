@@ -85,6 +85,43 @@ class HttpAlpacaClientReadFailureTest {
         assertEquals(10, position.get().quantity().intValue());
     }
 
+    private static final String ACCOUNT = "{\"buying_power\":\"250.50\",\"cash\":\"900.00\"}";
+
+    @Test
+    void buyingPowerIsReadFromTheAccountNotFromCash() {
+        // Cash ignores money held by working buy orders; buying power does not, and it is what a buy needs.
+        assertEquals(new java.math.BigDecimal("250.50"), new StubClient(ACCOUNT, 200).getBuyingPower().orElseThrow());
+    }
+
+    @Test
+    void buyingPowerIsCachedBrieflySoWaitingStrategiesShareOneAccountRead() {
+        StubClient client = new StubClient(ACCOUNT, 200);
+
+        client.getBuyingPower();
+        client.getBuyingPower();
+        client.getBuyingPower();
+
+        assertEquals(1, client.sends);
+    }
+
+    @Test
+    void reservingMoneyLowersTheRememberedBuyingPower() {
+        StubClient client = new StubClient(ACCOUNT, 200);
+        client.getBuyingPower();
+
+        client.reserveBuyingPower(new java.math.BigDecimal("100.00"));
+
+        assertEquals(new java.math.BigDecimal("150.50"), client.getBuyingPower().orElseThrow());
+        client.reserveBuyingPower(new java.math.BigDecimal("9999"));
+        assertEquals(java.math.BigDecimal.ZERO.setScale(2), client.getBuyingPower().orElseThrow().setScale(2));
+    }
+
+    @Test
+    void buyingPowerThatCannotBeReadIsUnknownNotZero() {
+        assertTrue(new StubClient(ACCOUNT, 429).getBuyingPower().isEmpty(), "unknown lets the broker decide");
+        assertTrue(new StubClient("{}", 200).getBuyingPower().isEmpty());
+    }
+
     private static final class StubClient extends HttpAlpacaClient {
         private final String okBody;
         private final Deque<Integer> statuses = new ArrayDeque<>();

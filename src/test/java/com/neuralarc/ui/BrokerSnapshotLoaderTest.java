@@ -73,6 +73,28 @@ class BrokerSnapshotLoaderTest {
     }
 
     @Test
+    void aModeThatIsNotRunningIsNeverCalledForPositions() {
+        // Live on screen: the resolver hands back no Paper client, so the Paper account is not read at all.
+        Strategy paper = strategy("s1", "AAPL");
+        FakeHttpAlpacaClient paperClient = new FakeHttpAlpacaClient();
+        AtomicInteger positionReads = new AtomicInteger();
+
+        Map<String, Position> snapshots = BrokerSnapshotLoader.loadPositionSnapshots(
+                List.of(paper),
+                mode -> mode == ApplicationMode.PAPER ? null : paperClient,
+                ignored -> true,
+                (mode, client) -> {
+                    positionReads.incrementAndGet();
+                    return List.of();
+                }
+        );
+
+        assertEquals(Map.of(), snapshots, "no snapshot is produced for a mode that is not running");
+        assertEquals(0, positionReads.get());
+        assertEquals(0, paperClient.directPositionCalls);
+    }
+
+    @Test
     void oneBrokerPositionIsNotShownTwiceWhenTwoStrategiesShareTheSymbol() {
         Strategy holder = strategy("holder", "AVGO", Instant.parse("2026-05-01T10:00:00Z"));
         Strategy duplicate = strategy("duplicate", "AVGO", Instant.parse("2026-05-06T10:00:00Z"));

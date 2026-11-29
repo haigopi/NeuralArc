@@ -20,5 +20,11 @@ public enum StrategyEventType {
     STRATEGY_STOPPED,
     STRATEGY_FAILED,
     STRATEGY_ARCHIVED,
-    STRATEGY_PROMOTED
+    STRATEGY_PROMOTED,
+    /** A resting loss-level buy was cancelled because the price is trending up, to free its funds. */
+    LOSS_LEVEL_STOOD_DOWN,
+    /** A stood-down loss-level buy was placed again because the price fell back. */
+    LOSS_LEVEL_REARMED,
+    /** A buy was not placed because the account could not pay for it yet. */
+    BUY_WAITING_FOR_FUNDS
 }

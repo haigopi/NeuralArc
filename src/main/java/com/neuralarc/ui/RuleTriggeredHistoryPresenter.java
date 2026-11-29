@@ -1,5 +1,7 @@
 package com.neuralarc.ui;
 
+import com.neuralarc.model.StrategyEventType;
+import com.neuralarc.model.StrategyExecutionEvent;
 import com.neuralarc.model.StrategyOrder;
 import com.neuralarc.model.StrategyOrderSide;
 import com.neuralarc.model.StrategyOrderStatus;
@@ -25,8 +27,14 @@ final class RuleTriggeredHistoryPresenter {
     private static final int MAX_INLINE_ENTRIES = 6;
 
     String buildLabel(String currentRuleText, List<StrategyOrder> orders, Function<Instant, String> timestampFormatter) {
+        return buildLabel(currentRuleText, orders, List.of(), timestampFormatter);
+    }
+
+    /** @param auditEvents decisions that placed no order (stood down, re-armed, waiting for funds), shown with their reason */
+    String buildLabel(String currentRuleText, List<StrategyOrder> orders, List<StrategyExecutionEvent> auditEvents,
+                      Function<Instant, String> timestampFormatter) {
         String current = normalizeCurrentRule(currentRuleText);
-        List<HistoryEntry> history = historyEntries(orders, timestampFormatter);
+        List<HistoryEntry> history = historyEntries(orders, auditEvents, timestampFormatter);
         if (history.isEmpty()) {
             return currentRuleText == null || currentRuleText.isBlank() ? "Rules: -" : currentRuleText;
         }
@@ -43,7 +51,12 @@ final class RuleTriggeredHistoryPresenter {
     }
 
     String buildTooltip(String currentRuleHtml, List<StrategyOrder> orders, Function<Instant, String> timestampFormatter) {
-        List<HistoryEntry> history = historyEntries(orders, timestampFormatter);
+        return buildTooltip(currentRuleHtml, orders, List.of(), timestampFormatter);
+    }
+
+    String buildTooltip(String currentRuleHtml, List<StrategyOrder> orders, List<StrategyExecutionEvent> auditEvents,
+                        Function<Instant, String> timestampFormatter) {
+        List<HistoryEntry> history = historyEntries(orders, auditEvents, timestampFormatter);
         if (history.isEmpty()) {
             return currentRuleHtml;
         }
@@ -78,7 +91,41 @@ final class RuleTriggeredHistoryPresenter {
                 : escaped;
     }
 
+    /** The event types that belong in the timeline: decisions with a reason that placed no order. */
+    static final java.util.Set<StrategyEventType> AUDIT_TYPES = java.util.EnumSet.of(
+            StrategyEventType.LOSS_LEVEL_STOOD_DOWN,
+            StrategyEventType.LOSS_LEVEL_REARMED,
+            StrategyEventType.BUY_WAITING_FOR_FUNDS);
+
+    private List<HistoryEntry> historyEntries(List<StrategyOrder> orders, List<StrategyExecutionEvent> auditEvents,
+                                              Function<Instant, String> timestampFormatter) {
+        List<HistoryEntry> entries = new ArrayList<>(orderEntries(orders, timestampFormatter));
+        if (auditEvents != null) {
+            for (StrategyExecutionEvent event : auditEvents) {
+                if (event != null && AUDIT_TYPES.contains(event.eventType())) {
+                    entries.add(entry(event.createdAt(), timestampFormatter,
+                            auditLabel(event.eventType()) + event.message(), false));
+                }
+            }
+        }
+        entries.sort(Comparator.comparing(HistoryEntry::when, Comparator.nullsLast(Comparator.naturalOrder())));
+        return entries;
+    }
+
+    static String auditLabel(StrategyEventType type) {
+        return switch (type) {
+            case LOSS_LEVEL_STOOD_DOWN -> "Stood down: ";
+            case LOSS_LEVEL_REARMED -> "Re-armed: ";
+            case BUY_WAITING_FOR_FUNDS -> "Waiting for funds: ";
+            default -> "";
+        };
+    }
+
     private List<HistoryEntry> historyEntries(List<StrategyOrder> orders, Function<Instant, String> timestampFormatter) {
+        return historyEntries(orders, List.of(), timestampFormatter);
+    }
+
+    private List<HistoryEntry> orderEntries(List<StrategyOrder> orders, Function<Instant, String> timestampFormatter) {
         if (orders == null || orders.isEmpty()) {
             return List.of();
         }

@@ -60,6 +60,14 @@ public class AppSettingsService {
   private static final String KEY_MAX_VALIDATION_ATTEMPTS_BEFORE_PAUSE = "maxValidationAttemptsBeforePause";
   private static final String KEY_ADAPTIVE_PACING_ENABLED = "adaptivePacingEnabled";
   private static final String KEY_ADAPTIVE_PACING_MAX_MULTIPLIER = "adaptivePacingMaxMultiplier";
+  private static final String KEY_FUNDS_STAND_DOWN_ENABLED = "funds.standDownEnabled";
+  private static final String KEY_FUNDS_VOLATILITY_SCALING = "funds.volatilityScaling";
+  private static final String KEY_FUNDS_PRIORITIZE_WAITING = "funds.prioritizeWaitingBuys";
+  private static final String KEY_FUNDS_ABOVE_COST = "funds.standDownAboveCostPercent";
+  private static final String KEY_FUNDS_ABOVE_LEVEL = "funds.standDownAboveLevelPercent";
+  private static final String KEY_FUNDS_REARM_ABOVE_LEVEL = "funds.rearmAboveLevelPercent";
+  private static final String KEY_FUNDS_REARM_BELOW_COST = "funds.rearmBelowCostPercent";
+  private static final String KEY_FUNDS_WAIT_ALERT_MINUTES = "funds.waitAlertMinutes";
   private static final String KEY_BROKER = "broker";
   private static final String KEY_APPLICATION_MODE = "applicationMode";
   private static final String KEY_ENDPOINT = "endpoint";
@@ -259,6 +267,38 @@ public class AppSettingsService {
       writeSetting(KEY_PREOPEN_REPOSITION_DAY_ONLY, String.valueOf(safe.dayOrdersOnly()), false);
     } catch (SQLException ex) {
       throw new IOException("Failed to persist pre-open reposition settings", ex);
+    }
+  }
+
+  /** How limited buying power is shared between buys and when a resting loss-level buy is stood down. */
+  public com.neuralarc.model.FundsPolicySettings loadFundsPolicySettings() {
+    com.neuralarc.model.FundsPolicySettings d = com.neuralarc.model.FundsPolicySettings.defaults();
+    return new com.neuralarc.model.FundsPolicySettings(
+        parseBoolean(readSetting(KEY_FUNDS_STAND_DOWN_ENABLED, false), d.standDownEnabled()),
+        parseBoolean(readSetting(KEY_FUNDS_VOLATILITY_SCALING, false), d.volatilityScaling()),
+        parseBoolean(readSetting(KEY_FUNDS_PRIORITIZE_WAITING, false), d.prioritizeWaitingBuys()),
+        parseNonNegativeInt(readSetting(KEY_FUNDS_ABOVE_COST, false), d.standDownAboveCostPercent()),
+        parseNonNegativeInt(readSetting(KEY_FUNDS_ABOVE_LEVEL, false), d.standDownAboveLevelPercent()),
+        parseNonNegativeInt(readSetting(KEY_FUNDS_REARM_ABOVE_LEVEL, false), d.rearmAboveLevelPercent()),
+        parseNonNegativeInt(readSetting(KEY_FUNDS_REARM_BELOW_COST, false), d.rearmBelowCostPercent()),
+        parseNonNegativeInt(readSetting(KEY_FUNDS_WAIT_ALERT_MINUTES, false), d.fundsWaitAlertMinutes())
+    );
+  }
+
+  public void saveFundsPolicySettings(com.neuralarc.model.FundsPolicySettings settings) throws IOException {
+    com.neuralarc.model.FundsPolicySettings safe =
+        settings == null ? com.neuralarc.model.FundsPolicySettings.defaults() : settings;
+    try {
+      writeSetting(KEY_FUNDS_STAND_DOWN_ENABLED, String.valueOf(safe.standDownEnabled()), false);
+      writeSetting(KEY_FUNDS_VOLATILITY_SCALING, String.valueOf(safe.volatilityScaling()), false);
+      writeSetting(KEY_FUNDS_PRIORITIZE_WAITING, String.valueOf(safe.prioritizeWaitingBuys()), false);
+      writeSetting(KEY_FUNDS_ABOVE_COST, String.valueOf(safe.standDownAboveCostPercent()), false);
+      writeSetting(KEY_FUNDS_ABOVE_LEVEL, String.valueOf(safe.standDownAboveLevelPercent()), false);
+      writeSetting(KEY_FUNDS_REARM_ABOVE_LEVEL, String.valueOf(safe.rearmAboveLevelPercent()), false);
+      writeSetting(KEY_FUNDS_REARM_BELOW_COST, String.valueOf(safe.rearmBelowCostPercent()), false);
+      writeSetting(KEY_FUNDS_WAIT_ALERT_MINUTES, String.valueOf(safe.fundsWaitAlertMinutes()), false);
+    } catch (SQLException ex) {
+      throw new IOException("Failed to persist funds policy settings", ex);
     }
   }
 

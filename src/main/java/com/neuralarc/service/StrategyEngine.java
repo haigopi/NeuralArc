@@ -185,6 +185,7 @@ public class StrategyEngine {
         } else {
             latestPrice = alpacaClient.getLatestPrice(strategy.symbol());
         }
+        lastPriceByStrategy.put(strategy.id(), latestPrice);
 
         List<StrategyOrder> orders = orderRepository.findByStrategyId(strategy.id());
         List<AlpacaOrderData> remoteOpenOrders = BrokerSnapshotResolver.resolveOpenOrders(alpacaClient, strategy, snapshotBatch);
@@ -255,8 +256,8 @@ public class StrategyEngine {
             maybeRestartStrategy(strategy, orders, latestPrice);
         }
 
-        maybeSubmitBuyLimit1(strategy, latestPrice, orders, outcomes);
-        maybeSubmitBuyLimit2(strategy, latestPrice, orders, outcomes);
+        maybeSubmitBuyLimit1(strategy, latestPrice, orders, position, outcomes);
+        maybeSubmitBuyLimit2(strategy, latestPrice, orders, position, outcomes);
         if (!isAutoExecutionAllowed(strategy.id())) {
             logPoll(strategy, "POLL", "COMPLETED", "Skipped final state save because strategy was paused during poll");
             return outcomes;
@@ -333,6 +334,10 @@ public class StrategyEngine {
         BigDecimal price = first ? strategy.buyLimit1Price() : strategy.buyLimit2Price();
         if (quantity <= 0 || price.compareTo(BigDecimal.ZERO) <= 0
                 || StrategyStageSupport.hasPendingOrFilledLossLevel(strategy, orderRepository.findByStrategyId(strategy.id()), stage)) {
+            return null;
+        }
+        if (first && isStoodDown(strategy)) {
+            // Stood down because the price is trending up; the next poll re-arms it when the price falls back.
             return null;
         }
         return submitBuyOrder(strategy, stage, quantity, price,
@@ -486,12 +491,131 @@ public class StrategyEngine {
         return updatedLocalOrderState;
     }
 
-    private void maybeSubmitBuyLimit1(Strategy strategy, BigDecimal latestPrice, List<StrategyOrder> orders, List<RuleOutcome> outcomes) {
-        maybeSubmitLossLevel(strategy, StrategyStage.BUY_LIMIT_1, latestPrice, orders, outcomes);
+    private void maybeSubmitBuyLimit1(Strategy strategy, BigDecimal latestPrice, List<StrategyOrder> orders,
+                                      Optional<AlpacaPositionData> position, List<RuleOutcome> outcomes) {
+        maybeSubmitLossLevel(strategy, StrategyStage.BUY_LIMIT_1, latestPrice, orders, position, outcomes);
     }
 
-    private void maybeSubmitBuyLimit2(Strategy strategy, BigDecimal latestPrice, List<StrategyOrder> orders, List<RuleOutcome> outcomes) {
-        maybeSubmitLossLevel(strategy, StrategyStage.BUY_LIMIT_2, latestPrice, orders, outcomes);
+    private void maybeSubmitBuyLimit2(Strategy strategy, BigDecimal latestPrice, List<StrategyOrder> orders,
+                                      Optional<AlpacaPositionData> position, List<RuleOutcome> outcomes) {
+        maybeSubmitLossLevel(strategy, StrategyStage.BUY_LIMIT_2, latestPrice, orders, position, outcomes);
+    }
+
+    // Whether each strategy's Buy Limit 1 is currently stood down. Rebuilt from the audit events the first
+    // time a strategy is looked at, so it survives a restart.
+    private final java.util.concurrent.ConcurrentHashMap<String, Boolean> standDownByStrategy =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private boolean isStoodDown(Strategy strategy) {
+        return standDownByStrategy.computeIfAbsent(strategy.id(), id -> {
+            Boolean latest = null;
+            java.time.Instant latestAt = java.time.Instant.MIN;
+            for (com.neuralarc.model.StrategyExecutionEvent event : stateMachine.events(id)) {
+                boolean down = event.eventType() == StrategyEventType.LOSS_LEVEL_STOOD_DOWN;
+                if ((down || event.eventType() == StrategyEventType.LOSS_LEVEL_REARMED)
+                        && !event.createdAt().isBefore(latestAt)) {
+                    latest = down;
+                    latestAt = event.createdAt();
+                }
+            }
+            return latest != null && latest;
+        });
+    }
+
+    /**
+     * Cancels a resting Buy Limit 1 while the stock is trending well above its cost, so its funds are free
+     * for other buys, and places it again once the price falls back. Every step is written as an audit
+     * event so the Rules Triggered timeline shows what was done and why.
+     *
+     * @return true when this poll's decision for Buy Limit 1 is made and the normal placement must not run
+     */
+    private boolean handleStandDown(Strategy strategy, List<StrategyOrder> orders, BigDecimal latestPrice,
+                                    int quantity, BigDecimal levelPrice, Optional<AlpacaPositionData> position,
+                                    List<RuleOutcome> outcomes) {
+        if (StrategyStageSupport.isLossLevelFilled(strategy, orders, StrategyStage.BUY_LIMIT_1)) {
+            standDownByStrategy.put(strategy.id(), false);
+            return false;
+        }
+        BigDecimal avgCost = position.filter(AlpacaPositionData::exists)
+                .map(AlpacaPositionData::avgEntryPrice).orElse(BigDecimal.ZERO);
+        com.neuralarc.model.FundsPolicySettings policy = fundsPolicy();
+        StrategyOrder working = orders.stream()
+                .filter(order -> order.stage() == StrategyStage.BUY_LIMIT_1 && order.isPending())
+                .findFirst().orElse(null);
+        if (working != null) {
+            boolean partlyFilled = working.filledQuantity() != null && working.filledQuantity().signum() > 0;
+            if (partlyFilled || working.alpacaOrderId() == null || working.alpacaOrderId().isBlank()) {
+                return false;
+            }
+            if (!policy.standDownEnabled()) {
+                return false;
+            }
+            LossLevelStandDownPolicy.Decision decision =
+                    LossLevelStandDownPolicy.whileWorking(levelPrice, quantity, avgCost, latestPrice,
+                            standDownBands(strategy, policy, levelPrice, avgCost, latestPrice));
+            if (decision.action() != LossLevelStandDownPolicy.Action.STAND_DOWN) {
+                return false;
+            }
+            // Cancelling only pays off when someone else needs the cash. With nothing waiting, a resting
+            // buy that cannot fill harms nobody, and cancelling it would just churn orders.
+            List<String> needed = fundsNeededByOthers(strategy.id());
+            if (needed.isEmpty()) {
+                return false;
+            }
+            if (!alpacaClient.cancelOrder(working.alpacaOrderId())) {
+                return false;
+            }
+            working.setStatus(StrategyOrderStatus.CANCELED);
+            working.setUpdatedAt(Instant.now());
+            orderRepository.save(working);
+            standDownByStrategy.put(strategy.id(), true);
+            String reason = decision.reason() + " Funds are needed by: " + String.join(", ", needed) + ".";
+            stateMachine.recordAudit(strategy, StrategyEventType.LOSS_LEVEL_STOOD_DOWN, reason,
+                    standDownMetadata(levelPrice, avgCost, latestPrice, decision.threshold()));
+            strategyRepository.save(strategy);
+            logRule(strategy, "BUY_LIMIT_1", "STOOD_DOWN", reason, outcomes);
+            return true;
+        }
+        if (!isStoodDown(strategy)) {
+            return false;
+        }
+        LossLevelStandDownPolicy.Decision decision = !policy.standDownEnabled()
+                ? new LossLevelStandDownPolicy.Decision(LossLevelStandDownPolicy.Action.REARM,
+                "Buy Limit 1 re-armed: stand-down was switched off in Settings, so the loss-level buy is placed again.", BigDecimal.ZERO)
+                : LossLevelStandDownPolicy.whileStoodDown(levelPrice, avgCost, latestPrice,
+                standDownBands(strategy, policy, levelPrice, avgCost, latestPrice));
+        if (decision.action() == LossLevelStandDownPolicy.Action.REARM) {
+            standDownByStrategy.put(strategy.id(), false);
+            stateMachine.recordAudit(strategy, StrategyEventType.LOSS_LEVEL_REARMED, decision.reason(),
+                    standDownMetadata(levelPrice, avgCost, latestPrice, decision.threshold()));
+            strategyRepository.save(strategy);
+            logRule(strategy, "BUY_LIMIT_1", "REARMED", decision.reason(), outcomes);
+            return false;
+        }
+        logRule(strategy, "BUY_LIMIT_1", "SKIPPED", decision.reason(), outcomes);
+        return true;
+    }
+
+    /**
+     * The bands to judge this stock by. The volatility lookup costs one data call (cached for hours), so it
+     * is made only once the price is already past the base stand-down line, not for every poll of every row.
+     */
+    private LossLevelStandDownPolicy.Bands standDownBands(Strategy strategy, com.neuralarc.model.FundsPolicySettings policy,
+                                                          BigDecimal levelPrice, BigDecimal avgCost, BigDecimal latestPrice) {
+        LossLevelStandDownPolicy.Bands base = LossLevelStandDownPolicy.Bands.from(policy, BigDecimal.ONE);
+        boolean pastBaseLine = avgCost != null && avgCost.signum() > 0 && latestPrice != null
+                && (isStoodDown(strategy)
+                || latestPrice.compareTo(LossLevelStandDownPolicy.standDownPrice(levelPrice, avgCost, base)) >= 0);
+        return pastBaseLine
+                ? LossLevelStandDownPolicy.Bands.from(policy, volatilityMultiplier(strategy.symbol(), policy))
+                : base;
+    }
+
+    private static String standDownMetadata(BigDecimal levelPrice, BigDecimal avgCost, BigDecimal latestPrice, BigDecimal threshold) {
+        return "{\"stage\":\"BUY_LIMIT_1\",\"levelPrice\":\"" + levelPrice.toPlainString()
+                + "\",\"avgCost\":\"" + avgCost.toPlainString()
+                + "\",\"price\":\"" + latestPrice.toPlainString()
+                + "\",\"threshold\":\"" + threshold.toPlainString() + "\"}";
     }
 
     private void clearLossBuyBlock(Strategy strategy) {
@@ -508,7 +632,8 @@ public class StrategyEngine {
      * level 2 waits for level 1 to fill.
      */
     private void maybeSubmitLossLevel(Strategy strategy, StrategyStage stage, BigDecimal latestPrice,
-                                      List<StrategyOrder> orders, List<RuleOutcome> outcomes) {
+                                      List<StrategyOrder> orders, Optional<AlpacaPositionData> position,
+                                      List<RuleOutcome> outcomes) {
         boolean first = stage == StrategyStage.BUY_LIMIT_1;
         String rule = stage.name();
         String label = first ? "Buy Limit 1" : "Buy Limit 2";
@@ -527,6 +652,9 @@ public class StrategyEngine {
                 : StrategyStageSupport.isLossLevelFilled(strategy, orders, StrategyStage.BUY_LIMIT_1);
         if (!prerequisiteFilled) {
             logRule(strategy, rule, "SKIPPED", first ? "Base buy not fully filled" : "Buy Limit 1 not fully filled", outcomes);
+            return;
+        }
+        if (first && handleStandDown(strategy, orders, latestPrice, quantity, price, position, outcomes)) {
             return;
         }
         if (StrategyStageSupport.hasPendingOrFilledLossLevel(strategy, orders, stage)) {
@@ -749,7 +877,9 @@ public class StrategyEngine {
                     : status == StrategyOrderStatus.PARTIALLY_FILLED
                     ? StrategyLifecycleState.BASE_BUY_PARTIALLY_FILLED
                     : StrategyLifecycleState.BASE_BUY_PLACED;
-            case BUY_LIMIT_1 -> status == StrategyOrderStatus.FILLED
+            case BUY_LIMIT_1 -> status == StrategyOrderStatus.CANCELED && strategy.currentState() != null
+                    ? strategy.currentState()
+                    : status == StrategyOrderStatus.FILLED
                     ? StrategyLifecycleState.BUY_LIMIT_1_FILLED
                     : status == StrategyOrderStatus.PARTIALLY_FILLED
                     ? StrategyLifecycleState.BUY_LIMIT_1_PARTIALLY_FILLED
@@ -767,6 +897,250 @@ public class StrategyEngine {
                     : StrategyLifecycleState.SELL_PLACED;
             default -> strategy.currentState() == null ? StrategyLifecycleState.VALIDATED : strategy.currentState();
         };
+    }
+
+    /** Buys that wait for funds instead of failing: the entry and both loss levels. A manual buy answers at once. */
+    private static boolean isFundsGatedStage(StrategyStage stage) {
+        return stage == StrategyStage.BASE_BUY || stage == StrategyStage.BUY_LIMIT_1 || stage == StrategyStage.BUY_LIMIT_2;
+    }
+
+    /**
+     * A buy that is waiting for funds. {@code since} is when the wait began and survives refreshes, so a
+     * long wait can be alerted on; {@code at} is when polling last confirmed it, so a strategy that was
+     * paused or deleted stops counting.
+     */
+    private record FundsWait(Instant since, Instant at, String label, BigDecimal cost, BigDecimal distance, boolean alerted) {
+    }
+
+    private static final java.time.Duration FUNDS_WAIT_FRESH_FOR = java.time.Duration.ofMinutes(5);
+    private java.time.Clock fundsClock = java.time.Clock.systemUTC();
+
+    /** Lets a test move time forward to check long waits and stale waits. */
+    void setFundsClockForTests(java.time.Clock clock) {
+        this.fundsClock = clock;
+    }
+
+    private Instant fundsNow() {
+        return Instant.now(fundsClock);
+    }
+    private static final java.time.Duration SETTINGS_CACHE_FOR = java.time.Duration.ofSeconds(30);
+    private static final java.time.Duration VOLATILITY_CACHE_FOR = java.time.Duration.ofHours(6);
+
+    private final java.util.concurrent.ConcurrentHashMap<String, FundsWait> waitingForFundsStrategies =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, BigDecimal> lastPriceByStrategy =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.Map.Entry<Instant, BigDecimal>> volatilityBySymbol =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile com.neuralarc.model.FundsPolicySettings fundsPolicyCache;
+    private volatile Instant fundsPolicyLoadedAt = Instant.MIN;
+
+    /** The operator's funds settings, re-read at most every 30 seconds so polling does not hit storage each cycle. */
+    private com.neuralarc.model.FundsPolicySettings fundsPolicy() {
+        Instant now = Instant.now();
+        com.neuralarc.model.FundsPolicySettings cached = fundsPolicyCache;
+        if (cached == null || now.isAfter(fundsPolicyLoadedAt.plus(SETTINGS_CACHE_FOR))) {
+            try {
+                cached = appSettingsService.loadFundsPolicySettings();
+            } catch (RuntimeException ex) {
+                cached = cached == null ? com.neuralarc.model.FundsPolicySettings.defaults() : cached;
+            }
+            fundsPolicyCache = cached;
+            fundsPolicyLoadedAt = now;
+        }
+        return cached;
+    }
+
+    /** How much wider than usual this stock's bands should be; 1 when scaling is off or data is unavailable. */
+    private BigDecimal volatilityMultiplier(String symbol, com.neuralarc.model.FundsPolicySettings policy) {
+        if (!policy.volatilityScaling() || symbol == null || symbol.isBlank()) {
+            return BigDecimal.ONE;
+        }
+        String key = symbol.toUpperCase(java.util.Locale.ROOT);
+        java.util.Map.Entry<Instant, BigDecimal> cached = volatilityBySymbol.get(key);
+        if (cached != null && Instant.now().isBefore(cached.getKey().plus(VOLATILITY_CACHE_FOR))) {
+            return cached.getValue();
+        }
+        BigDecimal multiplier = BigDecimal.ONE;
+        try {
+            java.time.LocalDate today = java.time.LocalDate.now();
+            multiplier = VolatilityScale.multiplier(alpacaClient.getDailyBars(symbol, today.minusDays(30), today));
+        } catch (RuntimeException ex) {
+            LOGGER.fine(() -> "[" + symbol + "] Volatility lookup failed; using the base bands: " + ex.getMessage());
+        }
+        volatilityBySymbol.put(key, java.util.Map.entry(Instant.now(), multiplier));
+        return multiplier;
+    }
+
+    /** True while this strategy has a buy that is waiting for the account to have the money for it. */
+    public boolean isWaitingForFunds(String strategyId) {
+        return waitingForFundsStrategies.containsKey(strategyId);
+    }
+
+    private void dropStaleFundsWaits() {
+        Instant cutoff = fundsNow().minus(FUNDS_WAIT_FRESH_FOR);
+        waitingForFundsStrategies.entrySet().removeIf(entry -> entry.getValue().at().isBefore(cutoff));
+    }
+
+    /**
+     * What other strategies on this account are waiting for money right now. A wait counts only while it
+     * keeps being confirmed by polling, so a strategy that was paused or deleted cannot leave behind a
+     * demand that never ends.
+     */
+    private List<String> fundsNeededByOthers(String strategyId) {
+        dropStaleFundsWaits();
+        List<String> labels = new ArrayList<>();
+        waitingForFundsStrategies.forEach((id, wait) -> {
+            if (!id.equals(strategyId)) {
+                labels.add(wait.label());
+            }
+        });
+        java.util.Collections.sort(labels);
+        return labels;
+    }
+
+    private static final com.neuralarc.util.ChangeOnlyLog FUNDS_LOG = new com.neuralarc.util.ChangeOnlyLog();
+
+    /** How far the market is from filling a buy: 0 at or below its limit, larger the further above it the price is. */
+    private BigDecimal distanceToFill(String strategyId, BigDecimal limitPrice) {
+        BigDecimal price = lastPriceByStrategy.get(strategyId);
+        if (price == null || price.signum() <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return price.subtract(limitPrice).max(BigDecimal.ZERO).divide(price, 6, java.math.RoundingMode.HALF_UP);
+    }
+
+    private FundsWait registerFundsWait(Strategy strategy, StrategyStage stage, BigDecimal cost, BigDecimal limitPrice) {
+        FundsWait previous = waitingForFundsStrategies.get(strategy.id());
+        if (previous != null && previous.at().isBefore(fundsNow().minus(FUNDS_WAIT_FRESH_FOR))) {
+            previous = null; // the earlier wait lapsed (paused, or no poll for a while): this is a new one
+        }
+        Instant now = fundsNow();
+        FundsWait wait = new FundsWait(
+                previous == null ? now : previous.since(),
+                now,
+                strategy.symbol() + " " + stage + " $" + cost.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString(),
+                cost,
+                distanceToFill(strategy.id(), limitPrice),
+                previous != null && previous.alerted());
+        waitingForFundsStrategies.put(strategy.id(), wait);
+        return wait;
+    }
+
+    /**
+     * Money other waiting buys have first claim on. With several buys waiting, the one closest to filling
+     * is funded first (then the one that has waited longest), so cash is not spent on a buy that may never
+     * fill while a nearer one waits. Only buys that would fit in the account on their own reserve anything -
+     * otherwise one oversized buy could hold up every other forever.
+     */
+    private List<FundsWait> waitersAhead(String strategyId, FundsWait mine, BigDecimal buyingPower) {
+        dropStaleFundsWaits();
+        List<FundsWait> ahead = new ArrayList<>();
+        waitingForFundsStrategies.forEach((id, other) -> {
+            if (id.equals(strategyId) || other.cost().compareTo(buyingPower) > 0) {
+                return;
+            }
+            int byDistance = other.distance().compareTo(mine.distance());
+            boolean first = byDistance < 0
+                    || (byDistance == 0 && other.since().isBefore(mine.since()))
+                    || (byDistance == 0 && other.since().equals(mine.since()) && id.compareTo(strategyId) < 0);
+            if (first) {
+                ahead.add(other);
+            }
+        });
+        return ahead;
+    }
+
+    /**
+     * True when this buy cannot be placed yet - the account cannot pay for it, or the money is reserved for
+     * a buy ahead of it - so it is left unplaced rather than sent to be rejected. The order does not exist
+     * yet, so the next poll asks again and places it as soon as money is free, for example once another
+     * position has been sold.
+     */
+    private boolean waitingForFunds(Strategy strategy, StrategyStage stage, int quantity, BigDecimal limitPrice) {
+        BigDecimal cost = limitPrice.multiply(BigDecimal.valueOf(quantity));
+        Optional<BigDecimal> buyingPower = alpacaClient.getBuyingPower();
+        if (buyingPower.isEmpty()) {
+            FUNDS_LOG.clear(strategy.id() + "|" + stage);
+            waitingForFundsStrategies.remove(strategy.id());
+            clearFundsWaitStatus(strategy);
+            return false;
+        }
+        com.neuralarc.model.FundsPolicySettings policy = fundsPolicy();
+        FundsWait mine = new FundsWait(fundsNow(), fundsNow(), "", cost, distanceToFill(strategy.id(), limitPrice), false);
+        BigDecimal reserved = BigDecimal.ZERO;
+        List<String> reservedFor = new ArrayList<>();
+        if (policy.prioritizeWaitingBuys() && FundsRetryPolicy.canAfford(buyingPower.get(), cost)) {
+            FundsWait existing = waitingForFundsStrategies.get(strategy.id());
+            if (existing != null) {
+                mine = existing;
+            }
+            for (FundsWait ahead : waitersAhead(strategy.id(), mine, buyingPower.get())) {
+                reserved = reserved.add(ahead.cost());
+                reservedFor.add(ahead.label());
+            }
+        }
+        if (FundsRetryPolicy.canAfford(buyingPower.get().subtract(reserved), cost)) {
+            FUNDS_LOG.clear(strategy.id() + "|" + stage);
+            waitingForFundsStrategies.remove(strategy.id());
+            clearFundsWaitStatus(strategy);
+            return false;
+        }
+        FundsWait wait = registerFundsWait(strategy, stage, cost, limitPrice);
+        markFundsWaitStatus(strategy);
+        boolean heldForOthers = !reservedFor.isEmpty() && FundsRetryPolicy.canAfford(buyingPower.get(), cost);
+        String why = heldForOthers
+                ? "buying power is $" + buyingPower.get().toPlainString() + ", but $" + reserved.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
+                + " is kept for buys closer to filling: " + String.join(", ", reservedFor)
+                : "buying power is $" + buyingPower.get().toPlainString();
+        String message = "[" + strategy.symbol() + "][" + stage + "] Waiting for funds: needs $" + cost.toPlainString()
+                + " (" + quantity + " @ $" + limitPrice.toPlainString() + "), " + why + ". Will place it when funds are available.";
+        // Said once, then quietly on each poll until the funds arrive and the order goes out.
+        boolean news = FUNDS_LOG.changed(strategy.id() + "|" + stage, heldForOthers ? "held" : "waiting");
+        LOGGER.log(news ? java.util.logging.Level.INFO : java.util.logging.Level.FINE, message);
+        if (news) {
+            stateMachine.recordAudit(strategy, StrategyEventType.BUY_WAITING_FOR_FUNDS,
+                    stage + " buy of " + quantity + " @ $" + limitPrice.toPlainString() + " not placed yet: it needs $"
+                            + cost.toPlainString() + " but " + why + ". It is placed when funds are available.",
+                    "{\"stage\":\"" + stage + "\"}");
+            strategyRepository.save(strategy);
+        }
+        maybeAlertLongFundsWait(strategy, stage, wait, policy);
+        return true;
+    }
+
+    /** Shows "Waiting for funds" in the grid; saved with the strategy so it survives a restart. */
+    private void markFundsWaitStatus(Strategy strategy) {
+        if (!com.neuralarc.model.FundsWaitStatus.isWaiting(strategy)) {
+            strategy.setLatestOrderStatus(com.neuralarc.model.FundsWaitStatus.LATEST_ORDER_STATUS);
+            strategyRepository.save(strategy);
+        }
+    }
+
+    /** The wait is over (the buy can be paid for, or its state is no longer known): stop saying so. */
+    private void clearFundsWaitStatus(Strategy strategy) {
+        if (com.neuralarc.model.FundsWaitStatus.isWaiting(strategy)) {
+            strategy.setLatestOrderStatus("");
+            strategyRepository.save(strategy);
+        }
+    }
+
+    /** Emails once when a buy has waited longer than the operator asked to be told about. */
+    private void maybeAlertLongFundsWait(Strategy strategy, StrategyStage stage, FundsWait wait,
+                                         com.neuralarc.model.FundsPolicySettings policy) {
+        int minutes = policy.fundsWaitAlertMinutes();
+        if (minutes <= 0 || wait.alerted()
+                || java.time.Duration.between(wait.since(), fundsNow()).toMinutes() < minutes) {
+            return;
+        }
+        waitingForFundsStrategies.put(strategy.id(), new FundsWait(
+                wait.since(), wait.at(), wait.label(), wait.cost(), wait.distance(), true));
+        emailNotificationService.notifyBuyWaitingForFunds(strategy, wait.label(), minutes);
+        stateMachine.recordAudit(strategy, StrategyEventType.BUY_WAITING_FOR_FUNDS,
+                stage + " buy has now waited " + minutes + " minutes for funds (" + wait.label()
+                        + "); an alert was sent if email alerts are on for Live buys.",
+                "{\"stage\":\"" + stage + "\",\"waitedMinutes\":" + minutes + "}");
+        strategyRepository.save(strategy);
     }
 
     private StrategyOrder submitBuyOrder(
@@ -788,6 +1162,20 @@ public class StrategyEngine {
             LOGGER.info("[" + strategy.symbol() + "][" + stage + "] A " + stage
                     + " order is already working; not placing a duplicate.");
             return null;
+        }
+        if (stage == StrategyStage.BUY_LIMIT_2
+                && !StrategyStageSupport.isLossLevelFilled(strategy, currentOrders, StrategyStage.BUY_LIMIT_1)) {
+            // Level 2 is only placed once level 1 has filled; no path may put it up front.
+            LOGGER.fine(() -> "[" + strategy.symbol() + "][BUY_LIMIT_2] Not placed: Buy Limit 1 has not filled.");
+            return null;
+        }
+        if (isFundsGatedStage(stage)) {
+            if (FundsRetryPolicy.recentlyRejectedForFunds(currentOrders, stage, Instant.now())) {
+                return null;
+            }
+            if (waitingForFunds(strategy, stage, quantity, limitPrice)) {
+                return null;
+            }
         }
         // Broker should be the source of truth for whether off-hours orders are accepted.
         String clientOrderId = idempotentClientOrderId(strategy, stage);
@@ -848,6 +1236,22 @@ public class StrategyEngine {
                 return order;
             }
             String failureMessage = failureMessage(submitted.rawJson(), stage);
+            if (isFundsGatedStage(stage) && FundsRetryPolicy.isInsufficientFunds(submitted.rawJson())) {
+                // The position is still held; only this extra buy could not be funded. Failing the whole
+                // strategy would stop managing its stop loss and exits, so it stays as it was and the
+                // buy is placed again on a later poll, once buying power has been freed.
+                LOGGER.warning(() -> "[" + strategy.symbol() + "][" + stage + "] Rejected for insufficient buying power;"
+                        + " the position stays managed and the buy is retried when funds are available.");
+                registerFundsWait(strategy, stage, limitPrice.multiply(BigDecimal.valueOf(quantity)), limitPrice);
+                strategy.setLatestOrderStatus(com.neuralarc.model.FundsWaitStatus.LATEST_ORDER_STATUS);
+
+                stateMachine.recordAudit(strategy, StrategyEventType.BUY_WAITING_FOR_FUNDS,
+                        stage + " buy of " + quantity + " @ $" + limitPrice.toPlainString()
+                                + " rejected by the broker for insufficient buying power; it is placed again when funds are available.",
+                        "{\"stage\":\"" + stage + "\"}");
+                strategyRepository.save(strategy);
+                return order;
+            }
             if (isQueueableSessionRejection(submitted.rawJson())) {
                 strategy.clearLastError();
                 strategy.setLatestOrderStatus("QUEUED_FOR_OPEN");
@@ -871,6 +1275,8 @@ public class StrategyEngine {
             return order;
         }
         orderRepository.save(order);
+        waitingForFundsStrategies.remove(strategy.id());
+        alpacaClient.reserveBuyingPower(limitPrice.multiply(BigDecimal.valueOf(quantity)));
         emailNotificationService.notifyBuyExpected(strategy, order);
         strategy.setLatestOrderStatus(BrokerOrderStatusUtil.normalize(submitted.status()));
         strategy.setLatestAlpacaOrderId(submitted.orderId());
@@ -1228,20 +1634,36 @@ public class StrategyEngine {
                         .thenComparing(StrategyOrder::submittedAt, Comparator.nullsLast(Comparator.naturalOrder())));
     }
 
+    private static final com.neuralarc.util.ChangeOnlyLog POLL_LOG_CHANGES = new com.neuralarc.util.ChangeOnlyLog();
+    // The price moves on every poll; it must not make an otherwise unchanged poll look new.
+    private static final java.util.regex.Pattern VOLATILE_POLL_DETAILS =
+            java.util.regex.Pattern.compile("latestPrice=[^,]*,\\s*|priceSource=\\w+");
+
     private void logPoll(Strategy strategy, String scope, String status, String details) {
-        if ("STARTED".equals(status)) {
-            LOGGER.info("");
-            LOGGER.info(() -> "========== [" + strategy.symbol() + "] Poll Evaluation ==========");
+        // The banners and the start/end of an ordinary poll are trace output: 68,000 evaluations a day.
+        // The poll's state (position, open orders, lifecycle) is still logged whenever it changes.
+        boolean routine = "STARTED".equals(status) || "COMPLETED".equals(status) || "SKIPPED".equals(status);
+        if (!routine) {
+            LOGGER.info(() -> "[POLL][" + strategy.symbol() + "][" + scope + "][" + status + "] " + details);
+            return;
         }
-        LOGGER.info(() -> "[POLL][" + strategy.symbol() + "][" + scope + "][" + status + "] " + details);
-        if ("COMPLETED".equals(status)) {
-            LOGGER.info(() -> "========== [" + strategy.symbol() + "] End Poll ==========");
-            LOGGER.info("");
-        }
+        String shape = VOLATILE_POLL_DETAILS.matcher(details == null ? "" : details).replaceAll("");
+        boolean changed = !"COMPLETED".equals(status)
+                && POLL_LOG_CHANGES.changed(strategy.id() + "|" + scope + "|" + status, shape);
+        java.util.logging.Level level = changed ? java.util.logging.Level.INFO : java.util.logging.Level.FINE;
+        LOGGER.log(level, () -> "[POLL][" + strategy.symbol() + "][" + scope + "][" + status + "] " + details);
     }
 
     private void logRule(Strategy strategy, String ruleName, String status, String details, List<RuleOutcome> outcomes) {
-        LOGGER.info(() -> "[POLL][" + strategy.symbol() + "][" + ruleName + "][" + status + "] " + details);
+        // A rule that is skipped for the same reason as last poll is not news; one that acts always is.
+        boolean passive = "SKIPPED".equals(status);
+        if (!passive) {
+            // Acting breaks the run of skips, so the next skip is news again.
+            POLL_LOG_CHANGES.clear(strategy.id() + "|" + ruleName);
+        }
+        boolean changed = !passive || POLL_LOG_CHANGES.changed(strategy.id() + "|" + ruleName, status + "|" + details);
+        java.util.logging.Level level = changed ? java.util.logging.Level.INFO : java.util.logging.Level.FINE;
+        LOGGER.log(level, () -> "[POLL][" + strategy.symbol() + "][" + ruleName + "][" + status + "] " + details);
         if (outcomes != null) {
             outcomes.add(new RuleOutcome(ruleName, status, details));
         }

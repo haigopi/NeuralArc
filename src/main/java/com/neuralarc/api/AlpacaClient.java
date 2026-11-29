@@ -74,6 +74,19 @@ public interface AlpacaClient {
         return Optional.empty();
     }
 
+    /**
+     * What the account can still spend on new buys right now: Alpaca's buying power, which already
+     * excludes cash held by working buy orders. Empty when it cannot be read - callers must then let
+     * the broker decide rather than assume there is none.
+     */
+    default Optional<BigDecimal> getBuyingPower() {
+        return Optional.empty();
+    }
+
+    /** Takes {@code cost} off the buying power remembered from the last read, so buys placed in one cycle do not all count the same money. */
+    default void reserveBuyingPower(BigDecimal cost) {
+    }
+
     /** Account equity now and at the previous close; empty when the account cannot be read. */
     default Optional<AlpacaAccountEquity> getAccountEquity() {
         return Optional.empty();

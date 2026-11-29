@@ -24,6 +24,7 @@ import java.util.logging.Logger;
 
 final class StrategyProfitControlEvaluator {
     private static final Logger LOGGER = Logger.getLogger(StrategyProfitControlEvaluator.class.getName());
+    private static final com.neuralarc.util.ChangeOnlyLog DUPLICATE_SELL_LOG = new com.neuralarc.util.ChangeOnlyLog();
     private static final java.time.ZoneId US_EASTERN = java.time.ZoneId.of("America/New_York");
 
     private final StrategyRepository strategyRepository;
@@ -454,8 +455,14 @@ final class StrategyProfitControlEvaluator {
         List<AlpacaOrderData> remoteOpenOrders = alpacaClient.getOpenOrders(strategy.symbol());
         for (AlpacaOrderData order : remoteOpenOrders) {
             if ("sell".equalsIgnoreCase(order.side())) {
-                LOGGER.warning("Duplicate sell order prevention: Found existing sell order on Alpaca for "
-                        + strategy.symbol() + " orderId=" + order.orderId());
+                String message = "Duplicate sell order prevention: Found existing sell order on Alpaca for "
+                        + strategy.symbol() + " orderId=" + order.orderId();
+                // The same resting sell is found on every poll; say so once per order, not 1,700 times a day.
+                if (DUPLICATE_SELL_LOG.changed(strategy.id(), message)) {
+                    LOGGER.warning(message);
+                } else {
+                    LOGGER.fine(message);
+                }
                 return false;
             }
         }

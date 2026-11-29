@@ -51,6 +51,56 @@ public class HelpDialog extends JDialog {
             "Use these levels carefully because they can increase total exposure."
         },
         {
+            "Funds & Buys - What happens when a buy needs more money than the account has?",
+            "NeuralArc checks the account's buying power before it places an entry (base buy) or a Loss Buy Level. Buying power already excludes cash held by your other working buy orders, so it is the figure Alpaca itself judges a new buy against.\n\n" +
+            "- If the account cannot pay for the buy, it is not sent. The strategy stays active; it does not fail, and a position you already hold keeps its stop loss and exits.\n" +
+            "- The buy does not exist yet, so every poll asks again. The moment buying power covers it, for example because another position sold, the order is placed.\n" +
+            "- If Alpaca still refuses a buy for insufficient buying power (for instance because the balance could not be read), the strategy stays as it was and the same buy is tried again after about a minute instead of failing.\n" +
+            "- The Status column says \"Waiting for funds\" for an entry that has not been placed yet, or adds \"| Buy waiting for funds\" to a position you already hold, whose exits are still being watched. It disappears as soon as the buy is placed.\n" +
+            "- Each wait is written to the Rules Triggered timeline once, as \"Waiting for funds\", with what the buy needs and what the account has.\n" +
+            "- Manual buys are different: they answer straight away with Alpaca's own message.\n" +
+            "- Paper and Live are separate accounts, each checked against its own buying power."
+        },
+        {
+            "Funds & Buys - When is Buy Limit 2 placed?",
+            "Only after Buy Limit 1 has filled completely, at the price and quantity currently set on the strategy.\n\n" +
+            "- While Buy Limit 1 is still working, partly filled, cancelled or waiting for funds, Buy Limit 2 is not placed, so no cash is held for it.\n" +
+            "- This holds on every path: the normal poll, recreating a missing order, and re-placing a level after you edit it.\n" +
+            "- If you edit Buy Limit 1 after it filled so that it no longer matches what filled, it counts as not filled again and Buy Limit 2 waits for it."
+        },
+        {
+            "Funds & Buys - Why was my Buy Limit 1 cancelled while the stock was rising?",
+            "A resting Buy Limit 1 sits below your cost and can only fill if the stock falls. While the stock climbs well above your cost it holds cash it cannot use. NeuralArc cancels it, called standing it down, when both of these are true:\n\n" +
+            "- The price has risen clearly: to the higher of 8% over the level and 2% over your average cost.\n" +
+            "- Another buy on the same account is actually waiting for funds. If nothing is waiting, the order is left alone, because cancelling it would only churn orders.\n\n" +
+            "It is placed again, called re-arming, when the price falls back to the higher of 4% over the level and 1% under your average cost. The two prices are kept apart on purpose so that a price hovering near one of them does not cancel and re-place the order over and over. A partly filled Buy Limit 1 is never cancelled.\n\n" +
+            "Example: level $6.00, average cost $8.00. It stands down at $8.16 or higher and is placed again at $7.92 or lower. Between those prices it stays as it is, cancelled if it was stood down and resting if it was not."
+        },
+        {
+            "Funds & Buys - How do the stand-down bands adapt to a stock?",
+            "The four percentages (2% over cost, 8% over the level, 4% over the level, 1% under cost) are the base bands. You can change them in Settings under Funds & Loss-Level Buys.\n\n" +
+            "- Volatility scaling widens all four for a stock that swings more than usual. NeuralArc takes the stock's average daily range (high minus low, as a share of the close) over the last 14 trading days and compares it with a typical 3%. A stock that moves 6% a day gets bands twice as wide; the widening is capped at 3 times and a calm stock keeps the base bands.\n" +
+            "- The widened prices are the ones stated in the timeline entry, so you can see exactly what triggered it.\n" +
+            "- The re-arm band is always kept below the stand-down band, whatever you type, so the order cannot flip back and forth.\n" +
+            "- Stand-down can be switched off completely; a Buy Limit 1 that was stood down is then placed again."
+        },
+        {
+            "Funds & Buys - Which waiting buy gets the money first?",
+            "When several buys are waiting and the account cannot pay for all of them, the one closest to filling is funded first: the buy whose limit is nearest the current price, then the one that has waited longest.\n\n" +
+            "- A buy that is further from filling does not take money a nearer one is waiting for, even if it happens to be polled first.\n" +
+            "- A buy too big for the whole account reserves nothing, so one oversized buy cannot hold up all the others.\n" +
+            "- You can switch this off in Settings, under Funds & Loss-Level Buys; buys are then funded in the order they are polled."
+        },
+        {
+            "Funds & Buys - Where do I see what happened, and how do I get told about long waits?",
+            "Select the strategy and read Rules Triggered. Next to the orders, the timeline shows:\n\n" +
+            "- Waiting for funds: a buy that was held back, and why.\n" +
+            "- Stood down: a Buy Limit 1 cancelled to free funds, with the price that triggered it, the thresholds, the funds freed, which buys needed them and the price at which it comes back.\n" +
+            "- Re-armed: the price that brought it back.\n\n" +
+            "In Settings, Funds & Loss-Level Buys also has Email After: one email when a Live buy has waited that many minutes for funds (30 by default, 0 turns it off). It is sent only if buy alerts are on under Communication. A long wait usually means more buys are open than the account can pay for.\n\n" +
+            "These are NeuralArc's automatic order decisions, shown for your review; they are not a recommendation to buy or sell."
+        },
+        {
             "Strategies - What happens after a sell?",
             "The result depends on the rule and your strategy settings.\n\n" +
             "- Target sell and profit-hold exits can re-initiate the strategy when repeat cycle is enabled and the position is fully closed.\n" +

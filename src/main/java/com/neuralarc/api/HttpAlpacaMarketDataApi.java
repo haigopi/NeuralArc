@@ -105,7 +105,7 @@ public class HttpAlpacaMarketDataApi implements AlpacaMarketDataApi {
             pageCount++;
             final String logUrl = nextUrl;
             final int logPage = pageCount;
-            LOGGER.info(() -> "Alpaca market data request #" + logPage + ": " + logUrl);
+            LOGGER.fine(() -> "Alpaca market data request #" + logPage + ": " + logUrl);
             JSONObject body = executeGet(nextUrl);
 
             JSONArray bars = body.optJSONArray("bars");
@@ -131,7 +131,7 @@ public class HttpAlpacaMarketDataApi implements AlpacaMarketDataApi {
 
         final int finalPageCount = pageCount;
         final int finalSize = all.size();
-        LOGGER.info(() -> "Alpaca market data: fetched " + finalSize + " bars for " + symbol
+        LOGGER.fine(() -> "Alpaca market data: fetched " + finalSize + " bars for " + symbol
                 + " in " + finalPageCount + " page(s).");
         return all;
     }

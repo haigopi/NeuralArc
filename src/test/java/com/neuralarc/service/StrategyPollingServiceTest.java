@@ -44,6 +44,396 @@ class StrategyPollingServiceTest {
     }
 
     @Test
+    void aLossBuyThatTheAccountCannotAffordIsHeldBackThenPlacedOnceFundsAppear() {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+        f.alpaca.latestPrice = new BigDecimal("5.00");
+        f.alpaca.position = Optional.of(new AlpacaPositionData("AAPL", new BigDecimal("10"), new BigDecimal("8.00"), new BigDecimal("5.00"), "{}"));
+        // Buy limit 1 is 5 shares @ $6.00 = $30; the account has $10 free because other buys hold the cash.
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("10.00"));
+
+        f.service.pollStrategy(strategy.id());
+
+        assertEquals(0, f.alpaca.buySubmissions, "not sent to be rejected");
+        assertTrue(f.orders.findLatestByStrategyStage(strategy.id(), StrategyStage.BUY_LIMIT_1).isEmpty());
+        assertEquals(StrategyStatus.ACTIVE, f.strategies.findById(strategy.id()).orElseThrow().status());
+
+        // Another position sold, freeing the cash: the missing buy is placed on the next poll.
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("1000.00"));
+        f.service.pollStrategy(strategy.id());
+
+        assertTrue(f.orders.findLatestByStrategyStage(strategy.id(), StrategyStage.BUY_LIMIT_1).isPresent());
+        assertEquals(1, f.alpaca.buySubmissions);
+    }
+
+    @Test
+    void aFundsRejectionDoesNotFailTheHeldPositionAndIsNotRetriedEveryPoll() {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+        f.alpaca.latestPrice = new BigDecimal("5.00");
+        f.alpaca.position = Optional.of(new AlpacaPositionData("AAPL", new BigDecimal("10"), new BigDecimal("8.00"), new BigDecimal("5.00"), "{}"));
+        // Buying power cannot be read, so the broker is left to decide - and refuses.
+        f.alpaca.nextBuyRejection = "{\"buying_power\":\"0\",\"code\":40310000,\"message\":\"insufficient buying power\"}";
+
+        f.service.pollStrategy(strategy.id());
+
+        Strategy after = f.strategies.findById(strategy.id()).orElseThrow();
+        assertEquals(StrategyStatus.ACTIVE, after.status(), "a position that is still held must keep being managed");
+        assertTrue(after.currentState() != StrategyLifecycleState.FAILED);
+        assertEquals(1, f.alpaca.buySubmissions);
+
+        f.service.pollStrategy(strategy.id());
+        f.service.pollStrategy(strategy.id());
+
+        assertEquals(1, f.alpaca.buySubmissions, "within the cooldown the refused buy is not re-sent every poll");
+    }
+
+    private static void holdAt(Fixture f, String price) {
+        f.alpaca.latestPrice = new BigDecimal(price);
+        // Only AAPL is held; another strategy on a different symbol must see no position of its own.
+        f.alpaca.position = Optional.empty();
+        f.alpaca.positionsBySymbol.put("AAPL", new AlpacaPositionData("AAPL", new BigDecimal("10"), new BigDecimal("8.00"), new BigDecimal(price), "{}"));
+    }
+
+    /** Another strategy on the same account whose entry cannot be paid for, so it is waiting for money. */
+    private static Strategy startWaitingForFunds(Fixture f) {
+        Strategy other = f.activeStrategy("MSFT", false);
+        f.strategies.save(other);
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("1.00"));
+        f.service.pollStrategy(other.id());
+        assertTrue(f.orders.findLatestByStrategyStage(other.id(), StrategyStage.BASE_BUY).isEmpty());
+        return other;
+    }
+
+    private static long pendingLevelOne(Fixture f, String strategyId) {
+        return f.orders.findByStrategyId(strategyId).stream()
+                .filter(order -> order.stage() == StrategyStage.BUY_LIMIT_1 && order.isPending()).count();
+    }
+
+    private static List<com.neuralarc.model.StrategyExecutionEvent> events(Fixture f, String strategyId,
+                                                                          com.neuralarc.model.StrategyEventType type) {
+        return f.events.findByStrategyId(strategyId).stream().filter(event -> event.eventType() == type).toList();
+    }
+
+    @Test
+    void aRestingLossBuyIsCancelledWhileTheStockTrendsUpAndAnotherBuyNeedsTheFunds() {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+
+        // Level 1 is 5 @ $6.00. While the stock is near cost it rests at the broker.
+        holdAt(f, "7.50");
+        f.service.pollStrategy(strategy.id());
+        assertEquals(1, pendingLevelOne(f, strategy.id()));
+        assertEquals(1, f.alpaca.buySubmissions);
+
+        // Another strategy cannot afford its entry while this buy holds cash.
+        Strategy waiting = startWaitingForFunds(f);
+
+        // The stock runs up well past 2% over its $8.00 cost and someone needs the money: it is cancelled.
+        holdAt(f, "9.00");
+        f.service.pollStrategy(strategy.id());
+        assertEquals(0, pendingLevelOne(f, strategy.id()));
+        var stoodDown = events(f, strategy.id(), com.neuralarc.model.StrategyEventType.LOSS_LEVEL_STOOD_DOWN);
+        assertEquals(1, stoodDown.size());
+        assertTrue(stoodDown.getFirst().message().contains("trending up"), stoodDown.getFirst().message());
+        assertTrue(stoodDown.getFirst().message().contains("$8.16"), "the threshold that triggered it is stated");
+        assertTrue(stoodDown.getFirst().message().contains("$7.92"), "and the price at which it comes back");
+        assertTrue(stoodDown.getFirst().message().contains("MSFT BASE_BUY"), "and who needed the funds: " + stoodDown.getFirst().message());
+        assertEquals(StrategyStatus.ACTIVE, f.strategies.findById(strategy.id()).orElseThrow().status());
+
+        // Still up: it stays stood down and is not re-placed on every poll.
+        holdAt(f, "9.20");
+        f.service.pollStrategy(strategy.id());
+        f.service.pollStrategy(strategy.id());
+        assertEquals(0, pendingLevelOne(f, strategy.id()));
+        assertEquals(1, f.alpaca.buySubmissions);
+
+        // Between the two thresholds nothing flaps.
+        holdAt(f, "8.05");
+        f.service.pollStrategy(strategy.id());
+        assertEquals(0, pendingLevelOne(f, strategy.id()), "inside the gap it stays stood down");
+
+        // Back down to the re-arm price, with funds available again: the buy is placed again and the reason recorded.
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("1000.00"));
+        holdAt(f, "7.90");
+        f.service.pollStrategy(strategy.id());
+        assertEquals(1, pendingLevelOne(f, strategy.id()));
+        assertEquals(2, f.alpaca.buySubmissions);
+        assertTrue(waiting != null);
+        var rearmed = events(f, strategy.id(), com.neuralarc.model.StrategyEventType.LOSS_LEVEL_REARMED);
+        assertEquals(1, rearmed.size());
+        assertTrue(rearmed.getFirst().message().contains("fell back"), rearmed.getFirst().message());
+    }
+
+    @Test
+    void aRestingLossBuyIsLeftAloneWhenNobodyNeedsTheFunds() {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+        holdAt(f, "7.50");
+        f.service.pollStrategy(strategy.id());
+        assertEquals(1, pendingLevelOne(f, strategy.id()));
+
+        // Well past the stand-down price, but no other buy is waiting for money: cancelling would only churn orders.
+        holdAt(f, "9.50");
+        f.service.pollStrategy(strategy.id());
+        f.service.pollStrategy(strategy.id());
+
+        assertEquals(1, pendingLevelOne(f, strategy.id()));
+        assertTrue(events(f, strategy.id(), com.neuralarc.model.StrategyEventType.LOSS_LEVEL_STOOD_DOWN).isEmpty());
+        assertEquals(1, f.alpaca.buySubmissions);
+    }
+
+    @Test
+    void aBuyWhoseWaitHasEndedNoLongerCountsAsNeedingFunds() {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+        holdAt(f, "7.50");
+        f.service.pollStrategy(strategy.id());
+        Strategy waiting = startWaitingForFunds(f);
+
+        // Money is free now: the waiting entry is placed, so nothing is waiting any more.
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("1000.00"));
+        f.service.pollStrategy(waiting.id());
+        assertTrue(f.orders.findLatestByStrategyStage(waiting.id(), StrategyStage.BASE_BUY).isPresent());
+
+        holdAt(f, "9.50");
+        f.service.pollStrategy(strategy.id());
+
+        assertEquals(1, pendingLevelOne(f, strategy.id()), "nobody is waiting, so the resting buy stays");
+    }
+
+    private static StrategyEngine engineFor(Fixture f, RecordingTradeEmailNotificationService email) {
+        return new StrategyEngine(f.strategies, f.orders, new StrategyStateMachine(f.events, new StrategyEventBus()),
+                f.alpaca, f.settingsService, f.marketHoursService, email);
+    }
+
+    private static Strategy waitingEntry(Fixture f, String symbol, String basePrice) {
+        Strategy strategy = f.activeStrategy(symbol, false);
+        strategy.setBaseBuyLimitPrice(new BigDecimal(basePrice));
+        f.strategies.save(strategy);
+        return strategy;
+    }
+
+    @Test
+    void whenSeveralBuysWaitTheOneClosestToFillingIsFundedFirst() {
+        Fixture f = new Fixture();
+        StrategyEngine engine = engineFor(f, new RecordingTradeEmailNotificationService(f.settingsService));
+        f.alpaca.latestPrice = new BigDecimal("8.00");
+        f.alpaca.position = Optional.empty();
+        Strategy near = waitingEntry(f, "AAPL", "8.00");   // 10 @ $8.00 = $80, at the market
+        Strategy far = waitingEntry(f, "MSFT", "6.00");    // 10 @ $6.00 = $60, 25% under the market
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("10.00"));
+        engine.reconcile(near);
+        engine.reconcile(far);
+        assertEquals(0, f.alpaca.buySubmissions, "neither can be paid for yet");
+
+        // $100 frees up: each fits alone, but not both. The far one polls first and must not take the money.
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("100.00"));
+        engine.reconcile(far);
+        assertEquals(0, f.alpaca.buySubmissions, "kept for the buy that is closer to filling");
+
+        engine.reconcile(near);
+        assertEquals(1, f.alpaca.buySubmissions);
+        assertTrue(f.orders.findLatestByStrategyStage(near.id(), StrategyStage.BASE_BUY).isPresent());
+
+        // Once the near one has taken its $80 only $20 is left, so the far one still waits...
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("20.00"));
+        engine.reconcile(far);
+        assertEquals(1, f.alpaca.buySubmissions);
+        // ...until more money comes free.
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("500.00"));
+        engine.reconcile(far);
+        assertEquals(2, f.alpaca.buySubmissions);
+        assertTrue(f.orders.findLatestByStrategyStage(far.id(), StrategyStage.BASE_BUY).isPresent());
+    }
+
+    @Test
+    void aBuyTooBigForTheAccountDoesNotHoldUpSmallerOnesForever() {
+        Fixture f = new Fixture();
+        StrategyEngine engine = engineFor(f, new RecordingTradeEmailNotificationService(f.settingsService));
+        f.alpaca.latestPrice = new BigDecimal("8.00");
+        f.alpaca.position = Optional.empty();
+        Strategy huge = waitingEntry(f, "AAPL", "8.00");
+        huge.setBaseBuyQuantity(1000);                       // $8,000
+        f.strategies.save(huge);
+        Strategy small = waitingEntry(f, "MSFT", "6.00");    // $60, further from filling
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("10.00"));
+        engine.reconcile(huge);
+        engine.reconcile(small);
+
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("100.00"));
+        engine.reconcile(small);
+
+        assertTrue(f.orders.findLatestByStrategyStage(small.id(), StrategyStage.BASE_BUY).isPresent(),
+                "the oversized buy could never be funded, so it reserves nothing");
+    }
+
+    @Test
+    void aLongWaitForFundsSendsOneAlertAndRecordsIt() {
+        Fixture f = new Fixture();
+        RecordingTradeEmailNotificationService email = new RecordingTradeEmailNotificationService(f.settingsService);
+        StrategyEngine engine = engineFor(f, email);
+        java.time.Instant t0 = java.time.Instant.parse("2026-11-28T15:00:00Z");
+        engine.setFundsClockForTests(java.time.Clock.fixed(t0, java.time.ZoneOffset.UTC));
+        f.alpaca.latestPrice = new BigDecimal("8.00");
+        f.alpaca.position = Optional.empty();
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("1.00"));
+        Strategy strategy = waitingEntry(f, "AAPL", "8.00");
+
+        // Polled every few minutes while it waits, as polling does.
+        for (int minute = 0; minute <= 29; minute += 3) {
+            engine.setFundsClockForTests(java.time.Clock.fixed(t0.plusSeconds(minute * 60L), java.time.ZoneOffset.UTC));
+            engine.reconcile(strategy);
+        }
+        assertTrue(email.fundsWaitAlerts.isEmpty(), "29 minutes is under the 30 minute default");
+
+        for (int minute = 30; minute <= 36; minute += 3) {
+            engine.setFundsClockForTests(java.time.Clock.fixed(t0.plusSeconds(minute * 60L), java.time.ZoneOffset.UTC));
+            engine.reconcile(strategy);
+        }
+
+        assertEquals(List.of("AAPL:30"), email.fundsWaitAlerts, "told once, not on every poll");
+        assertTrue(events(f, strategy.id(), com.neuralarc.model.StrategyEventType.BUY_WAITING_FOR_FUNDS).stream()
+                .anyMatch(event -> event.message().contains("waited 30 minutes")));
+    }
+
+    @Test
+    void aWaitThatLapsedStartsAgainInsteadOfAlertingImmediately() {
+        Fixture f = new Fixture();
+        RecordingTradeEmailNotificationService email = new RecordingTradeEmailNotificationService(f.settingsService);
+        StrategyEngine engine = engineFor(f, email);
+        java.time.Instant t0 = java.time.Instant.parse("2026-11-28T15:00:00Z");
+        engine.setFundsClockForTests(java.time.Clock.fixed(t0, java.time.ZoneOffset.UTC));
+        f.alpaca.latestPrice = new BigDecimal("8.00");
+        f.alpaca.position = Optional.empty();
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("1.00"));
+        Strategy strategy = waitingEntry(f, "AAPL", "8.00");
+        engine.reconcile(strategy);
+
+        // Not polled for two hours (paused, or the app was closed), then waiting again.
+        engine.setFundsClockForTests(java.time.Clock.fixed(t0.plusSeconds(2 * 3600), java.time.ZoneOffset.UTC));
+        engine.reconcile(strategy);
+
+        assertTrue(email.fundsWaitAlerts.isEmpty(), "the two idle hours are not time spent waiting");
+    }
+
+    @Test
+    void standDownCanBeSwitchedOffInSettings() throws Exception {
+        Fixture f = new Fixture();
+        f.settingsService.saveFundsPolicySettings(new com.neuralarc.model.FundsPolicySettings(false, true, true, 2, 8, 4, 1, 30));
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+        holdAt(f, "7.50");
+        f.service.pollStrategy(strategy.id());
+        startWaitingForFunds(f);
+
+        holdAt(f, "9.50");
+        f.service.pollStrategy(strategy.id());
+
+        assertEquals(1, pendingLevelOne(f, strategy.id()), "the operator turned stand-down off");
+        assertTrue(events(f, strategy.id(), com.neuralarc.model.StrategyEventType.LOSS_LEVEL_STOOD_DOWN).isEmpty());
+    }
+
+    @Test
+    void theBandsAreWidenedForAVolatileStock() throws Exception {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+        // A stock that swings about 9% a day: three times the typical range, so three times the bands.
+        f.alpaca.dailyBarsForVolatility = java.util.stream.IntStream.range(0, 14)
+                .mapToObj(i -> new com.neuralarc.model.MarketBar("AAPL", "2026-11-" + (10 + i), new BigDecimal("8.00"),
+                        new BigDecimal("8.40"), new BigDecimal("7.68"), new BigDecimal("8.00"), new BigDecimal("1000")))
+                .toList();
+        holdAt(f, "7.50");
+        f.service.pollStrategy(strategy.id());
+        startWaitingForFunds(f);
+
+        // 8.30 is past the base 8.16 stand-down price, but a volatile stock's is 8.48.
+        holdAt(f, "8.30");
+        f.service.pollStrategy(strategy.id());
+        assertEquals(1, pendingLevelOne(f, strategy.id()), "inside this stock's wider band");
+
+        holdAt(f, "8.60");
+        f.service.pollStrategy(strategy.id());
+        assertEquals(0, pendingLevelOne(f, strategy.id()));
+        var stoodDown = events(f, strategy.id(), com.neuralarc.model.StrategyEventType.LOSS_LEVEL_STOOD_DOWN);
+        assertEquals(1, stoodDown.size());
+        assertTrue(stoodDown.getFirst().message().contains("$8.48"), stoodDown.getFirst().message());
+        assertTrue(stoodDown.getFirst().message().contains("6%"), "the widened cost band is stated: " + stoodDown.getFirst().message());
+    }
+
+    @Test
+    void aLossBuyIsNotCancelledWhileThePriceIsStillNearTheLevel() {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+        holdAt(f, "7.50");
+        f.service.pollStrategy(strategy.id());
+
+        holdAt(f, "8.10");
+        f.service.pollStrategy(strategy.id());
+
+        assertEquals(1, pendingLevelOne(f, strategy.id()), "8.10 is below the 8.16 stand-down price");
+        assertTrue(events(f, strategy.id(), com.neuralarc.model.StrategyEventType.LOSS_LEVEL_STOOD_DOWN).isEmpty());
+    }
+
+    @Test
+    void aBaseBuyThatTheAccountCannotAffordWaitsAndIsPlacedWhenFundsAppear() {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(false);
+        f.strategies.save(strategy);
+        f.alpaca.latestPrice = new BigDecimal("8.00");
+        f.alpaca.position = Optional.empty();
+        // The entry is 10 shares @ $8.00 = $80; only $20 is free.
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("20.00"));
+
+        f.service.pollStrategy(strategy.id());
+
+        assertEquals(0, f.alpaca.buySubmissions);
+        assertTrue(f.orders.findLatestByStrategyStage(strategy.id(), StrategyStage.BASE_BUY).isEmpty());
+        assertEquals(StrategyStatus.ACTIVE, f.strategies.findById(strategy.id()).orElseThrow().status(), "waiting is not failing");
+        assertEquals(1, events(f, strategy.id(), com.neuralarc.model.StrategyEventType.BUY_WAITING_FOR_FUNDS).size());
+        assertTrue(com.neuralarc.model.FundsWaitStatus.isWaiting(f.strategies.findById(strategy.id()).orElseThrow()),
+                "the grid is told it is waiting for funds");
+
+        f.service.pollStrategy(strategy.id());
+        assertEquals(1, events(f, strategy.id(), com.neuralarc.model.StrategyEventType.BUY_WAITING_FOR_FUNDS).size(),
+                "said once, not every poll");
+
+        f.alpaca.buyingPower = Optional.of(new BigDecimal("500.00"));
+        f.service.pollStrategy(strategy.id());
+
+        assertTrue(f.orders.findLatestByStrategyStage(strategy.id(), StrategyStage.BASE_BUY).isPresent());
+        assertTrue(!com.neuralarc.model.FundsWaitStatus.isWaiting(f.strategies.findById(strategy.id()).orElseThrow()),
+                "once the buy is placed the label goes away");
+        assertEquals(1, f.alpaca.buySubmissions);
+    }
+
+    @Test
+    void lossLevelTwoIsNeverPlacedUpFrontByAnyPath() {
+        Fixture f = new Fixture();
+        StrategyEngine engine = new StrategyEngine(
+                f.strategies, f.orders, new StrategyStateMachine(f.events, new StrategyEventBus()),
+                f.alpaca, f.settingsService, f.marketHoursService,
+                new RecordingTradeEmailNotificationService(f.settingsService));
+        Strategy strategy = f.activeStrategy(false);
+        f.addOrder(f.filledOrder(strategy.id(), StrategyStage.BASE_BUY, 10, new BigDecimal("8.00")));
+        holdAt(f, "7.50");
+
+        // An edit re-placing level 2 while level 1 has not filled must do nothing.
+        StrategyOrder placed = engine.replaceLossLevelBuy(strategy, StrategyStage.BUY_LIMIT_2);
+
+        assertEquals(null, placed);
+        assertEquals(0, f.alpaca.buySubmissions);
+        assertTrue(f.orders.findLatestByStrategyStage(strategy.id(), StrategyStage.BUY_LIMIT_2).isEmpty());
+    }
+
+    @Test
     void buyLimit2BlockedUntilBuyLimit1FullyFilled() {
         Fixture f = new Fixture();
         Strategy strategy = f.activeStrategy(false);
@@ -839,6 +1229,51 @@ class StrategyPollingServiceTest {
         assertEquals(StrategyOrderType.TRAILING_STOP, exit.orderType());
         assertEquals("ALPACA_TRAILING_STOP", f.strategies.findById(strategy.id()).orElseThrow().lastTriggeredRuleType());
         assertTrue(f.orders.findLatestByStrategyStage(strategy.id(), StrategyStage.TARGET_SELL).isEmpty());
+    }
+
+    @Test
+    void anUnchangedPollIsLoggedOnceNotOnEveryCycle() {
+        Fixture f = new Fixture();
+        Strategy strategy = f.activeStrategy(true);
+        f.strategies.save(strategy);
+        f.alpaca.latestPrice = new BigDecimal("9.00");
+        f.alpaca.position = Optional.empty();
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(StrategyEngine.class.getName());
+        List<String> infoLines = new ArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record) {
+                if (record.getLevel().intValue() >= java.util.logging.Level.INFO.intValue()) {
+                    infoLines.add(record.getMessage() == null ? "" : record.getMessage());
+                }
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        logger.addHandler(handler);
+        long startedAfterSettling;
+        long skippedAfterSettling;
+        try {
+            // The first polls may legitimately change state; once settled, repeats must stay silent.
+            for (int i = 0; i < 2; i++) {
+                f.alpaca.latestPrice = new BigDecimal("9.00").add(new BigDecimal(i));
+                f.service.pollStrategy(strategy.id());
+            }
+            startedAfterSettling = infoLines.stream().filter(line -> line.contains("[POLL][STARTED]")).count();
+            skippedAfterSettling = infoLines.stream().filter(line -> line.contains("[STOP_LOSS][SKIPPED]")).count();
+            for (int i = 2; i < 6; i++) {
+                f.alpaca.latestPrice = new BigDecimal("9.00").add(new BigDecimal(i));
+                f.service.pollStrategy(strategy.id());
+            }
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        long started = infoLines.stream().filter(line -> line.contains("[POLL][STARTED]")).count();
+        long skippedStopLoss = infoLines.stream().filter(line -> line.contains("[STOP_LOSS][SKIPPED]")).count();
+        assertEquals(startedAfterSettling, started, "a poll whose only change is the price is not new");
+        assertEquals(skippedAfterSettling, skippedStopLoss, "the same skip repeats silently");
+        assertTrue(infoLines.stream().noneMatch(line -> line.contains("Poll Evaluation") || line.contains("End Poll")),
+                "no per-poll banners at INFO");
     }
 
     @Test
@@ -2267,7 +2702,30 @@ class StrategyPollingServiceTest {
             return data;
         }
 
+        Optional<BigDecimal> buyingPower = Optional.empty();
+        List<com.neuralarc.model.MarketBar> dailyBarsForVolatility = List.of();
+
+        @Override
+        public List<com.neuralarc.model.MarketBar> getDailyBars(String symbol, java.time.LocalDate startDate, java.time.LocalDate endDate) {
+            return dailyBarsForVolatility;
+        }
+
+        String nextBuyRejection;
+        int buySubmissions;
+
+        @Override
+        public Optional<BigDecimal> getBuyingPower() {
+            return buyingPower;
+        }
+
         private AlpacaOrderData submit(String symbol, String side, int quantity, BigDecimal limitPrice, String clientOrderId) {
+            if ("buy".equals(side)) {
+                buySubmissions++;
+                if (nextBuyRejection != null) {
+                    return new AlpacaOrderData("", clientOrderId, symbol, side, "limit", limitPrice,
+                            Monetary.zero(), Monetary.zero(), "api_error", nextBuyRejection, null);
+                }
+            }
             orderCounter++;
             String orderId = "ord-" + orderCounter;
             AlpacaOrderData data = new AlpacaOrderData(orderId, clientOrderId, symbol, side, "limit", limitPrice, Monetary.zero(), Monetary.zero(), "new", "{}");
@@ -2539,6 +2997,12 @@ class StrategyPollingServiceTest {
 
     private static final class RecordingTradeEmailNotificationService extends TradeEmailNotificationService {
         private final List<String> sellExecuted = new ArrayList<>();
+        private final List<String> fundsWaitAlerts = new ArrayList<>();
+
+        @Override
+        public void notifyBuyWaitingForFunds(Strategy strategy, String description, long waitedMinutes) {
+            fundsWaitAlerts.add(strategy.symbol() + ":" + waitedMinutes);
+        }
 
         private RecordingTradeEmailNotificationService(AppSettingsService settingsService) {
             super(settingsService, (recipientEmail, subject, textBody, htmlBody) -> {}, Runnable::run, "ops@example.com");

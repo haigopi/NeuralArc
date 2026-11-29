@@ -128,6 +128,44 @@ class StrategyTablePresenterTest {
     }
 
     @Test
+    void anEntryWaitingForFundsSaysSo() {
+        Strategy strategy = strategy();
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategy.setCurrentState(StrategyLifecycleState.VALIDATED);
+        strategy.setLatestOrderStatus(com.neuralarc.model.FundsWaitStatus.LATEST_ORDER_STATUS);
+
+        String label = presenter.displayStatusLabel(strategy, new Position("AAPL"), false, false, false);
+
+        assertEquals("Waiting for funds - the buy is placed automatically once buying power allows", label);
+    }
+
+    @Test
+    void aHeldPositionKeepsItsStatusAndAddsTheWaitingBuy() {
+        Strategy strategy = strategy();
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_FILLED);
+        Position held = new Position("AAPL");
+        held.applyBuy(10, new java.math.BigDecimal("8.00"));
+        String before = presenter.displayStatusLabel(strategy, held, false, false, false);
+        strategy.setLatestOrderStatus(com.neuralarc.model.FundsWaitStatus.LATEST_ORDER_STATUS);
+
+        String after = presenter.displayStatusLabel(strategy, held, false, false, false);
+
+        assertEquals(before + " | Buy waiting for funds", after, "exit monitoring is still described");
+    }
+
+    @Test
+    void theFundsWaitLabelOnlyAppliesToAnActiveStrategy() {
+        Strategy strategy = strategy();
+        strategy.setStatus(StrategyStatus.PAUSED);
+        strategy.setLatestOrderStatus(com.neuralarc.model.FundsWaitStatus.LATEST_ORDER_STATUS);
+
+        String label = presenter.displayStatusLabel(strategy, new Position("AAPL"), false, false, false);
+
+        assertTrue(!label.contains("Waiting for funds"), label);
+    }
+
+    @Test
     void anExitRuleWatchingNothingSaysSo() {
         Strategy strategy = strategy();
         strategy.setStatus(StrategyStatus.ACTIVE);

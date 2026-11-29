@@ -319,7 +319,7 @@ public class AlpacaTradingApi implements TradingApi {
             recordRequestId("submitOrder", "POST", endpoint, response);
             int status = response.statusCode();
             String body = response.body() == null ? "" : response.body();
-            logResponse("POST", endpoint, status, body);
+            logResponse("POST", endpoint, status, body, ApiLogPolicy.orderContext(payload));
             if (status < 200 || status >= 300) {
                 return OrderResult.fail(symbol, qty, extractErrorMessage(body, status));
             }
@@ -336,23 +336,30 @@ public class AlpacaTradingApi implements TradingApi {
     }
 
     private void logRequest(String method, String endpoint, String body) {
-        if (!LOGGER.isLoggable(Level.INFO)) {
+        Level level = ApiLogPolicy.requestLevel(method);
+        if (!LOGGER.isLoggable(level)) {
             return;
         }
         String suffix = ApiRequestLogConfig.isVerboseJsonLogging() && body != null && !body.isBlank()
                 ? System.lineSeparator() + "body=" + formatBodyForLog(body)
                 : "";
-        LOGGER.info(() -> "Request: " + method + " " + ApiLogUrls.readable(endpoint) + suffix);
+        LOGGER.log(level, () -> "Request: " + method + " " + ApiLogUrls.readable(endpoint) + suffix);
     }
 
+    /** Errors only: a successful response adds nothing a call counter does not already say. */
     private void logResponse(String method, String endpoint, int statusCode, String body) {
-        if (!LOGGER.isLoggable(Level.INFO)) {
+        logResponse(method, endpoint, statusCode, body, "");
+    }
+
+    private void logResponse(String method, String endpoint, int statusCode, String body, String context) {
+        if (!ApiLogPolicy.shouldLogResponse(endpoint, statusCode)) {
             return;
         }
-        String suffix = ApiRequestLogConfig.isVerboseJsonLogging() && body != null && !body.isBlank()
-                ? System.lineSeparator() + "body=" + formatBodyForLog(body)
-                : "";
-        LOGGER.info(() -> " -> Response: " + method + " " + ApiLogUrls.readable(endpoint) + " status=" + statusCode + suffix);
+        Level level = ApiLogPolicy.responseLevel(statusCode);
+        if (LOGGER.isLoggable(level)) {
+            LOGGER.log(level, () -> ApiLogPolicy.errorLine(
+                    method, endpoint, statusCode, ApiLogPolicy.lastRequestId(), body, context));
+        }
     }
 
     private String formatBodyForLog(String body) {
@@ -385,8 +392,9 @@ public class AlpacaTradingApi implements TradingApi {
 
     private void recordRequestId(String source, String method, String endpoint, HttpResponse<String> response) {
         String requestId = response.headers().firstValue(REQUEST_ID_HEADER).orElse("");
+        // Kept for support and traced on errors; no longer a log line per call.
+        ApiLogPolicy.rememberRequestId(requestId);
         if (!requestId.isBlank()) {
-            LOGGER.info(() -> "Alpaca Request ID [" + source + "]: " + requestId + " (" + method + " " + ApiLogUrls.readable(endpoint) + ")");
             requestIdStore.record(source, method, endpoint, requestId);
         }
     }

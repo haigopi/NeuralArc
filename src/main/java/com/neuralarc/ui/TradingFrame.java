@@ -825,12 +825,13 @@ public class TradingFrame extends JFrame {
 
           @Override
           public HttpAlpacaClient alpacaClientForMode(ApplicationMode mode) {
-            return TradingFrame.this.alpacaClientForMode(mode);
+            // Refresh is background work: a mode that is not running is never called.
+            return TradingFrame.this.alpacaClientForRunningMode(mode);
           }
 
           @Override
           public boolean modeActive(StrategyMode mode) {
-            return ModeActivity.runsFor(mode, selectedViewMode);
+            return modeRuns(mode);
           }
 
           @Override
@@ -4778,7 +4779,7 @@ public class TradingFrame extends JFrame {
   private int adoptUnknownBrokerSymbols() {
     int adopted = 0;
     for (StrategyMode mode : List.of(StrategyMode.PAPER, StrategyMode.LIVE)) {
-      if (ModeActivity.runsFor(mode, selectedViewMode)) {
+      if (modeRuns(mode)) {
         adopted += adoptUnknownBrokerSymbolsForMode(mode);
       }
     }
@@ -5502,7 +5503,7 @@ public class TradingFrame extends JFrame {
     return BrokerSnapshotLoader.loadPositionSnapshots(
         stored,
         allocationPopulation,
-        this::alpacaClientForMode,
+        this::alpacaClientForRunningMode,
         this::includeInBrokerSnapshotRefresh,
         this::cachedBrokerPositions,
         this::localShareClaim
@@ -5784,7 +5785,7 @@ public class TradingFrame extends JFrame {
   private void logExposureStateMismatches(String phase) {
     List<String> mismatches = new ArrayList<>();
     for (ManagedStrategy entry : strategies) {
-      if (entry == null || entry.strategy == null || !ModeActivity.runsFor(entry.strategy.mode(), selectedViewMode)) {
+      if (entry == null || entry.strategy == null || !modeRuns(entry.strategy.mode())) {
         continue;
       }
       int pendingOrders = (int) strategyOrderRepository.findByStrategyId(entry.strategy.id()).stream()
@@ -6675,7 +6676,8 @@ public class TradingFrame extends JFrame {
     if (strategy == null) {
       return "";
     }
-    HttpAlpacaClient paperClient = alpacaClientForStrategyMode(StrategyMode.PAPER);
+    // An explicit operator action, so it is not subject to the background paper-call gate.
+    HttpAlpacaClient paperClient = alpacaClientForMode(ApplicationMode.PAPER);
     if (paperClient == null) {
       return "Paper cleanup skipped because saved paper credentials are not available.";
     }
@@ -6755,15 +6757,23 @@ public class TradingFrame extends JFrame {
       positionSummary.setText("[" + entry.strategy.symbol() + "]: Position data available when broker is connected.");
     }
     String currentRuleSummary = buildRuleTriggeredShortSummary(entry.strategy, entry, latestOrder, pendingOrder.orElse(null));
+    // Decisions that placed no order - a loss-level buy stood down or re-armed, a buy waiting for funds -
+    // with the reason each was taken, so the timeline can be audited.
+    List<com.neuralarc.model.StrategyExecutionEvent> auditEvents = strategyEventRepository
+        .findByStrategyId(entry.strategy.id()).stream()
+        .filter(event -> RuleTriggeredHistoryPresenter.AUDIT_TYPES.contains(event.eventType()))
+        .toList();
     ruleState.setText(ruleTriggeredHistoryPresenter.buildLabel(
         currentRuleSummary,
         strategyOrders,
+        auditEvents,
         this::formatTimestampForDisplay
     ));
     ruleState.setToolTipText(TooltipStyler.html(
         ruleTriggeredHistoryPresenter.buildTooltip(
             buildRuleTriggeredSummary(entry.strategy, latestOrder, pendingOrder.orElse(null)),
             strategyOrders,
+            auditEvents,
             this::formatTimestampForDisplay
         ),
         320
@@ -7432,7 +7442,8 @@ public class TradingFrame extends JFrame {
 
   private boolean includeInBrokerSnapshotRefreshForCurrentMode(Strategy strategy) {
     return includeInBrokerSnapshotRefresh(strategy)
-        && shouldPollPositionMode(strategy == null ? null : strategy.mode(), selectedViewMode);
+        && strategy != null
+        && modeRuns(strategy.mode());
   }
 
   static boolean shouldPollPositionMode(StrategyMode strategyMode, StrategyMode activeViewMode) {
@@ -8069,7 +8080,7 @@ public class TradingFrame extends JFrame {
     }
     List<ManagedStrategy> targets = List.copyOf(strategies).stream()
         .filter(PortfolioActionMatchers::isExpired)
-        .filter(entry -> ModeActivity.runsFor(entry.strategy.mode(), selectedViewMode))
+        .filter(entry -> modeRuns(entry.strategy.mode()))
         .filter(entry -> !settings.dayOrdersOnly() || entry.strategy.timeInForce() == TimeInForce.DAY)
         .toList();
     if (targets.isEmpty()) {
@@ -8201,7 +8212,7 @@ public class TradingFrame extends JFrame {
    */
   private void runScheduledHistoryReentry(com.neuralarc.model.HistoryReentrySchedule schedule) {
     String action = "Scheduled Re-entry";
-    if (!ModeActivity.runsFor(schedule.mode(), selectedViewMode)) {
+    if (!modeRuns(schedule.mode())) {
       log("[History Re-entry] Skipped the scheduled run: " + schedule.mode() + " is not the selected mode.");
       return;
     }
@@ -10670,7 +10681,7 @@ public class TradingFrame extends JFrame {
       return;
     }
     for (StrategyMode mode : StrategyMode.values()) {
-      if (!ModeActivity.runsFor(mode, selectedViewMode)) {
+      if (!modeRuns(mode)) {
         continue;
       }
       for (StrategyWorkspace workspace : workspaceService.activeWorkspaces(mode)) {
@@ -10712,7 +10723,7 @@ public class TradingFrame extends JFrame {
     }
     Map<StrategyMode, HttpAlpacaClient> clients = new EnumMap<>(StrategyMode.class);
     for (StrategyMode mode : StrategyMode.values()) {
-      if (!ModeActivity.runsFor(mode, selectedViewMode)) {
+      if (!modeRuns(mode)) {
         continue;
       }
       HttpAlpacaClient client = alpacaClientForMode(mode == StrategyMode.LIVE ? ApplicationMode.LIVE : ApplicationMode.PAPER);
@@ -11313,7 +11324,37 @@ public class TradingFrame extends JFrame {
         .getOrDefault(strategy.id(), new Position(strategy.symbol()));
   }
 
+  /**
+   * Whether background work runs for {@code mode}. Live always does. Paper does only while Paper is the
+   * selected view, or when no live keys are saved - otherwise the Paper account is not called at all.
+   */
+  private boolean modeRuns(StrategyMode mode) {
+    return ModeActivity.runsFor(mode, selectedViewMode, liveKeysConfigured());
+  }
+
+  /**
+   * The client for background work on {@code mode}, or null while that mode is not running - so positions
+   * of the Paper account are never refreshed with Live on screen (unless no live keys are saved).
+   */
+  private HttpAlpacaClient alpacaClientForRunningMode(ApplicationMode mode) {
+    StrategyMode strategyMode = mode == ApplicationMode.LIVE ? StrategyMode.LIVE : StrategyMode.PAPER;
+    return modeRuns(strategyMode) ? alpacaClientForMode(mode) : null;
+  }
+
+  private boolean liveKeysConfigured() {
+    if (!AppMetadata.liveTradingEnabled()) {
+      return false;
+    }
+    String key = settingsDialog.savedApiKey(ApplicationMode.LIVE);
+    String secret = settingsDialog.savedApiSecret(ApplicationMode.LIVE);
+    return key != null && !key.isBlank() && secret != null && !secret.isBlank();
+  }
+
+  /** The client for background work on a strategy's mode; null when that mode is not running right now. */
   private HttpAlpacaClient alpacaClientForStrategyMode(StrategyMode mode) {
+    if (!modeRuns(mode)) {
+      return null;
+    }
     ApplicationMode applicationMode = mode == StrategyMode.LIVE ? ApplicationMode.LIVE : ApplicationMode.PAPER;
     return alpacaClientForMode(applicationMode);
   }

@@ -18,4 +18,28 @@ class ModeActivityTest {
         assertTrue(ModeActivity.runsFor(StrategyMode.PAPER, StrategyMode.PAPER));
         assertTrue(ModeActivity.runsFor(StrategyMode.LIVE, StrategyMode.PAPER));
     }
+
+    @Test
+    void paperIsNotCalledInLiveViewWhenLiveKeysAreSaved() {
+        assertFalse(ModeActivity.runsFor(StrategyMode.PAPER, StrategyMode.LIVE, true));
+    }
+
+    @Test
+    void paperRunsInPaperViewWhetherOrNotLiveKeysAreSaved() {
+        assertTrue(ModeActivity.runsFor(StrategyMode.PAPER, StrategyMode.PAPER, true));
+        assertTrue(ModeActivity.runsFor(StrategyMode.PAPER, StrategyMode.PAPER, false));
+    }
+
+    @Test
+    void withNoLiveKeysPaperIsTheOnlyAccountSoItKeepsRunningInEitherView() {
+        assertTrue(ModeActivity.runsFor(StrategyMode.PAPER, StrategyMode.LIVE, false));
+    }
+
+    @Test
+    void liveAlwaysRunsRegardlessOfKeysOrView() {
+        for (StrategyMode view : StrategyMode.values()) {
+            assertTrue(ModeActivity.runsFor(StrategyMode.LIVE, view, true));
+            assertTrue(ModeActivity.runsFor(StrategyMode.LIVE, view, false));
+        }
+    }
 }

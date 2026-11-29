@@ -171,6 +171,12 @@ public class StrategyService {
         stateMachine.transition(strategy, StrategyLifecycleState.VALIDATED, StrategyEventType.STRATEGY_CREATED, "Strategy validated", "{}");
 
         StrategyOrder order = strategyEngine.submitBaseBuy(strategy, false);
+        if ((order == null || order.alpacaOrderId() == null || order.alpacaOrderId().isBlank())
+                && strategyEngine.isWaitingForFunds(strategy.id())) {
+            // The account cannot pay for the entry yet. The strategy stays active and every poll tries
+            // again, so the buy goes out as soon as funds are free instead of the strategy failing.
+            return StrategyCreationResult.success(strategy.id(), "", "", "");
+        }
         if (order == null || order.alpacaOrderId() == null || order.alpacaOrderId().isBlank()) {
             strategy.setStatus(StrategyStatus.FAILED);
             strategy.setCurrentState(StrategyLifecycleState.FAILED);

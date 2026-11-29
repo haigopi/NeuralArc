@@ -88,6 +88,7 @@ public class SettingsDialog extends JDialog {
     private final ScannerEntrySettingsPanel scannerEntrySettingsPanel = new ScannerEntrySettingsPanel();
     private final PreOpenRepositionSettingsPanel preOpenRepositionSettingsPanel = new PreOpenRepositionSettingsPanel();
     private final PositionValidationSettingsPanel validationSettingsPanel = new PositionValidationSettingsPanel();
+    private final FundsPolicySettingsPanel fundsPolicySettingsPanel = new FundsPolicySettingsPanel();
     private final AppSettingsService appSettingsService;
     private transient Function<ConnectionRequest, ConnectionResult> connectionVerifier;
     private transient Function<Path, StrategyTransferResult> strategyExportHandler;
@@ -305,6 +306,8 @@ public class SettingsDialog extends JDialog {
         content.add(Box.createVerticalStrut(SECTION_GAP));
         content.add(validationSettingsPanel);
         content.add(Box.createVerticalStrut(SECTION_GAP));
+        content.add(fundsPolicySettingsPanel);
+        content.add(Box.createVerticalStrut(SECTION_GAP));
         content.add(createCollapsibleSection("Diagnostics Log Sharing", diagnosticsPanel, true));
         content.add(Box.createVerticalStrut(SECTION_GAP));
         content.add(createCollapsibleSection("Trading Hours", marketHoursPanel, true));
@@ -511,6 +514,7 @@ public class SettingsDialog extends JDialog {
             appSettingsService.saveAiRecommendationSettings(aiRecommendationSettingsPanel.settings());
             appSettingsService.savePreOpenRepositionSettings(preOpenRepositionSettingsPanel.settings());
             appSettingsService.saveScannerEntrySettings(scannerEntrySettingsPanel.settings());
+            appSettingsService.saveFundsPolicySettings(fundsPolicySettingsPanel.settings());
             appSettingsService.saveAgentSettings(agentSettingsPanel.settings());
             appSettingsService.savePortfolioEmailSettings(communicationSettingsPanel.portfolioEmailSettings());
             for (ApplicationMode mode : ApplicationMode.values()) {
@@ -593,6 +597,7 @@ public class SettingsDialog extends JDialog {
         aiRecommendationSettingsPanel.populate(appSettingsService.loadAiRecommendationSettings());
         preOpenRepositionSettingsPanel.populate(appSettingsService.loadPreOpenRepositionSettings());
         scannerEntrySettingsPanel.populate(appSettingsService.loadScannerEntrySettings());
+        fundsPolicySettingsPanel.populate(appSettingsService.loadFundsPolicySettings());
         agentSettingsPanel.populate(appSettingsService.loadAgentSettings());
         communicationSettingsPanel.populatePortfolioEmail(appSettingsService.loadPortfolioEmailSettings());
         saveCredentials.setSelected(true);
@@ -701,6 +706,7 @@ public class SettingsDialog extends JDialog {
             aiRecommendationSettingsPanel.populate(AiRecommendationSettings.defaults());
             preOpenRepositionSettingsPanel.populate(com.neuralarc.model.PreOpenRepositionSettings.defaults());
             scannerEntrySettingsPanel.populate(com.neuralarc.model.ScannerEntrySettings.defaults());
+            fundsPolicySettingsPanel.populate(com.neuralarc.model.FundsPolicySettings.defaults());
             agentSettingsPanel.populate(com.neuralarc.model.AgentSettings.defaults());
             communicationSettingsPanel.populatePortfolioEmail(PortfolioEmailSettings.defaults());
             brokerBox.setSelectedItem(BrokerType.ALPACA);

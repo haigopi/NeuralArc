@@ -92,6 +92,26 @@ public class TradeEmailNotificationService {
         );
     }
 
+    /**
+     * Tells the operator a buy has been waiting for funds for a long time - usually a sign that more buys
+     * are open than the account can pay for. Live strategies only, and only when buy alerts are on.
+     */
+    public void notifyBuyWaitingForFunds(Strategy strategy, String description, long waitedMinutes) {
+        if (!isLiveStrategy(strategy)) {
+            return;
+        }
+        AppSettingsService.AppSettings settings = appSettingsService.load();
+        if (!settings.emailOnBuyExpected()) {
+            return;
+        }
+        String subject = "NeuralArc: " + strategy.symbol() + " buy waiting for funds";
+        String text = "A buy for " + strategy.symbol() + " (" + description + ") has been waiting for funds for "
+                + waitedMinutes + " minutes. It is placed automatically as soon as the account has the buying power."
+                + "\n\nMore buys may be open than the account can pay for.";
+        sendAsync("BUY_WAITING_FOR_FUNDS", strategy.symbol(), recipientFor(settings), subject, text,
+                "<p>" + text.replace("\n\n", "</p><p>") + "</p>");
+    }
+
     public void notifySellExecuted(Strategy strategy, StrategyOrder order) {
         if (!isLiveStrategy(strategy)) {
             return;

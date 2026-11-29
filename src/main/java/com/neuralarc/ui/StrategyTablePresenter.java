@@ -1,5 +1,6 @@
 package com.neuralarc.ui;
 
+import com.neuralarc.model.FundsWaitStatus;
 import com.neuralarc.model.PauseReason;
 import com.neuralarc.model.Position;
 import com.neuralarc.model.ProfitControlMode;
@@ -212,6 +213,30 @@ public final class StrategyTablePresenter {
     }
 
     public String displayStatusLabel(
+            Strategy strategy,
+            Position position,
+            boolean marketClosedSuppressed,
+            boolean waitingForFill,
+            boolean queueableSessionError,
+            boolean brokerUnavailableActive,
+            BigDecimal realizedPnl,
+            BigDecimal lastSellPrice,
+            PendingOrderSummary pendingLimitBuy,
+            PendingOrderSummary pendingLimitSell
+    ) {
+        String label = statusLabelBeforeFundsNote(strategy, position, marketClosedSuppressed, waitingForFill,
+                queueableSessionError, brokerUnavailableActive, realizedPnl, lastSellPrice, pendingLimitBuy, pendingLimitSell);
+        if (strategy == null || strategy.status() != StrategyStatus.ACTIVE || !FundsWaitStatus.isWaiting(strategy)) {
+            return label;
+        }
+        // A held position keeps its normal status (exits are still being watched) with the wait added; a
+        // strategy with nothing bought yet has no other status worth showing, so the wait is the status.
+        return position != null && position.getTotalShares() > 0
+                ? label + " | Buy waiting for funds"
+                : "Waiting for funds - the buy is placed automatically once buying power allows";
+    }
+
+    private String statusLabelBeforeFundsNote(
             Strategy strategy,
             Position position,
             boolean marketClosedSuppressed,

@@ -27,6 +27,7 @@ import java.util.logging.Logger;
  */
 final class PositionValidationBatchCoordinator {
     private static final Logger LOGGER = Logger.getLogger(PositionValidationBatchCoordinator.class.getName());
+    private static final com.neuralarc.util.ChangeOnlyLog BATCH_LOG = new com.neuralarc.util.ChangeOnlyLog();
     private static final long FETCH_TIMEOUT_SECONDS = 12L;
 
     private final AlpacaClient alpacaClient;
@@ -71,8 +72,11 @@ final class PositionValidationBatchCoordinator {
                 }
             }
 
-            LOGGER.info(() -> "[POLL][BATCH] combined position+order snapshot fetch: "
-                    + positions.size() + " position(s), " + openOrders.size() + " open order(s)");
+            String summary = positions.size() + " position(s), " + openOrders.size() + " open order(s)";
+            // Every cycle reads the same account; only a change in what it holds is worth a line.
+            // An empty answer is always logged - it is the one that once hid a rate-limit failure.
+            boolean news = BATCH_LOG.changed("batch", summary) || positions.isEmpty();
+            LOGGER.log(news ? Level.INFO : Level.FINE, () -> "[POLL][BATCH] combined position+order snapshot fetch: " + summary);
             return new BrokerSnapshotBatch(positionsBySymbol, openOrdersBySymbol, openOrderIds);
         } catch (Exception ex) {
             LOGGER.log(Level.WARNING, "[POLL][BATCH] combined snapshot fetch failed or timed out, falling back to per-strategy calls this cycle", ex);

@@ -312,7 +312,7 @@ public class StrategyPollingService {
             snapshotBatch = batchCoordinator.fetchSnapshotBatchOrNull();
             attemptTracker.recordCycleBatchResult(snapshotBatch != null);
             final int dueCountForLog = due.size();
-            LOGGER.info(() -> "[POLL][BATCH] one combined position+order snapshot fetch covers " + dueCountForLog
+            LOGGER.fine(() -> "[POLL][BATCH] one combined position+order snapshot fetch covers " + dueCountForLog
                     + " due strategies this cycle (previously " + dueCountForLog + " individual getPosition/getOpenOrders calls)");
         }
 

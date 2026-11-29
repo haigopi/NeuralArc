@@ -45,4 +45,21 @@ public class StrategyStateMachine {
         eventRepository.save(event);
         eventBus.publish(event);
     }
+
+    /**
+     * Records an audit entry without moving the strategy to another state - for decisions the operator
+     * should be able to read later (a buy held back for funds, a loss-level buy stood down) that leave
+     * the lifecycle exactly where it was.
+     */
+    public void recordAudit(Strategy strategy, StrategyEventType type, String message, String metadataJson) {
+        strategy.setLastEvent(message);
+        StrategyExecutionEvent event = new StrategyExecutionEvent(
+                UUID.randomUUID().toString(), strategy.id(), type, message, metadataJson, Instant.now());
+        eventRepository.save(event);
+        eventBus.publish(event);
+    }
+
+    public java.util.List<StrategyExecutionEvent> events(String strategyId) {
+        return eventRepository.findByStrategyId(strategyId);
+    }
 }

@@ -254,6 +254,46 @@ public class HttpAlpacaClient implements AlpacaClient {
         return result;
     }
 
+    private static final long BUYING_POWER_TTL_MILLIS = 10_000L;
+    private volatile BigDecimal cachedBuyingPower;
+    private volatile long cachedBuyingPowerAtMillis;
+
+    @Override
+    public Optional<BigDecimal> getBuyingPower() {
+        long now = System.currentTimeMillis();
+        BigDecimal cached = cachedBuyingPower;
+        if (cached != null && now - cachedBuyingPowerAtMillis < BUYING_POWER_TTL_MILLIS) {
+            return Optional.of(cached);
+        }
+        // Waiting strategies all ask every poll; one account read serves them for a few seconds.
+        HttpRequest request = baseRequest(tradingBaseUrl + "/v2/account").GET().build();
+        Optional<String> body = executeBody(request);
+        if (body.isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            JSONObject json = new JSONObject(body.get());
+            if (!json.has("buying_power")) {
+                return Optional.empty();
+            }
+            BigDecimal buyingPower = Monetary.round(parseMoney(json.optString("buying_power", "0")));
+            cachedBuyingPower = buyingPower;
+            cachedBuyingPowerAtMillis = now;
+            return Optional.of(buyingPower);
+        } catch (Exception ex) {
+            LOGGER.log(Level.WARNING, "Failed to parse buying power", ex);
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public void reserveBuyingPower(BigDecimal cost) {
+        BigDecimal cached = cachedBuyingPower;
+        if (cached != null && cost != null && cost.signum() > 0) {
+            cachedBuyingPower = cached.subtract(cost).max(BigDecimal.ZERO);
+        }
+    }
+
     @Override
     public Optional<BigDecimal> getAvailableFunds() {
         String endpoint = tradingBaseUrl + "/v2/account";
@@ -574,7 +614,7 @@ public class HttpAlpacaClient implements AlpacaClient {
             }
             recordRequestId("submitOrder", "POST", endpoint, response);
             String body = response.body() == null ? "{}" : response.body();
-            logResponse("POST", endpoint, response.statusCode(), body);
+            logResponse("POST", endpoint, response.statusCode(), body, ApiLogPolicy.orderContext(payload));
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 JSONObject error = parseObject(body);
                 String brokerStatus = error.optString("status", "");
@@ -727,23 +767,30 @@ public class HttpAlpacaClient implements AlpacaClient {
     }
 
     private void logRequest(String method, String endpoint, String body) {
-        if (!LOGGER.isLoggable(Level.INFO)) {
+        Level level = ApiLogPolicy.requestLevel(method);
+        if (!LOGGER.isLoggable(level)) {
             return;
         }
         String suffix = ApiRequestLogConfig.isVerboseJsonLogging() && body != null && !body.isBlank()
                 ? System.lineSeparator() + "body=" + formatBodyForLog(body)
                 : "";
-        LOGGER.info(() -> "Request: " + method + " " + ApiLogUrls.readable(endpoint) + suffix);
+        LOGGER.log(level, () -> "Request: " + method + " " + ApiLogUrls.readable(endpoint) + suffix);
     }
 
+    /** Errors only: a successful response adds nothing a call counter does not already say. */
     private void logResponse(String method, String endpoint, int statusCode, String body) {
-        if (!LOGGER.isLoggable(Level.INFO)) {
+        logResponse(method, endpoint, statusCode, body, "");
+    }
+
+    private void logResponse(String method, String endpoint, int statusCode, String body, String context) {
+        if (!ApiLogPolicy.shouldLogResponse(endpoint, statusCode)) {
             return;
         }
-        String suffix = ApiRequestLogConfig.isVerboseJsonLogging() && body != null && !body.isBlank()
-                ? System.lineSeparator() + "body=" + formatBodyForLog(body)
-                : "";
-        LOGGER.info(() -> " -> Response: " + method + " " + ApiLogUrls.readable(endpoint) + " status=" + statusCode + suffix);
+        Level level = ApiLogPolicy.responseLevel(statusCode);
+        if (LOGGER.isLoggable(level)) {
+            LOGGER.log(level, () -> ApiLogPolicy.errorLine(
+                    method, endpoint, statusCode, ApiLogPolicy.lastRequestId(), body, context));
+        }
     }
 
     private String formatBodyForLog(String body) {
@@ -772,8 +819,9 @@ public class HttpAlpacaClient implements AlpacaClient {
 
     private void recordRequestId(String source, String method, String endpoint, HttpResponse<String> response) {
         String requestId = response.headers().firstValue(REQUEST_ID_HEADER).orElse("");
+        // Kept for support and traced on errors; no longer a log line per call.
+        ApiLogPolicy.rememberRequestId(requestId);
         if (!requestId.isBlank()) {
-            LOGGER.info(() -> "Alpaca Request ID [" + source + "]: " + requestId + " (" + method + " " + ApiLogUrls.readable(endpoint) + ")");
             requestIdStore.record(source, method, endpoint, requestId);
         }
     }

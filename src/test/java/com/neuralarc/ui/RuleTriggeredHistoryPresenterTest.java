@@ -264,4 +264,28 @@ class RuleTriggeredHistoryPresenterTest {
         );
         return order;
     }
+
+    @Test
+    void stoodDownRearmedAndWaitingDecisionsAppearInTheTimelineWithTheirReason() {
+        Instant t0 = Instant.parse("2026-11-28T15:00:00Z");
+        List<com.neuralarc.model.StrategyExecutionEvent> audit = List.of(
+                new com.neuralarc.model.StrategyExecutionEvent("e1", "s1", com.neuralarc.model.StrategyEventType.BUY_WAITING_FOR_FUNDS,
+                        "BASE_BUY buy of 10 @ $8.00 not placed yet: it needs $80.00 but buying power is $20.00.", "{}", t0),
+                new com.neuralarc.model.StrategyExecutionEvent("e2", "s1", com.neuralarc.model.StrategyEventType.LOSS_LEVEL_STOOD_DOWN,
+                        "Buy Limit 1 cancelled to free its funds: price $9.00 is trending up.", "{}", t0.plusSeconds(60)),
+                new com.neuralarc.model.StrategyExecutionEvent("e3", "s1", com.neuralarc.model.StrategyEventType.LOSS_LEVEL_REARMED,
+                        "Buy Limit 1 re-armed: price $7.90 fell back.", "{}", t0.plusSeconds(120)),
+                // Poll noise is not an audit entry and must not clutter the timeline.
+                new com.neuralarc.model.StrategyExecutionEvent("e4", "s1", com.neuralarc.model.StrategyEventType.POLL_SUCCESS,
+                        "poll ok", "{}", t0.plusSeconds(30)));
+
+        String label = new RuleTriggeredHistoryPresenter().buildLabel("Current rule", List.of(), audit, instant -> instant.toString());
+
+        assertTrue(label.contains("Waiting for funds: BASE_BUY buy of 10 @ $8.00"), label);
+        assertTrue(label.contains("Stood down: Buy Limit 1 cancelled to free its funds: price $9.00 is trending up."), label);
+        assertTrue(label.contains("Re-armed: Buy Limit 1 re-armed: price $7.90 fell back."), label);
+        assertTrue(!label.contains("poll ok"));
+        assertTrue(label.indexOf("Waiting for funds") < label.indexOf("Stood down")
+                && label.indexOf("Stood down") < label.indexOf("Re-armed"), "oldest first");
+    }
 }
