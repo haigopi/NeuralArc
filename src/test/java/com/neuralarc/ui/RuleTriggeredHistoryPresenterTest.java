@@ -320,4 +320,106 @@ class RuleTriggeredHistoryPresenterTest {
                 "abc", "c2", "EDRY", StrategyOrderSide.BUY, StrategyOrderType.LIMIT, BigDecimal.ONE, BigDecimal.ZERO,
                 BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ZERO, StrategyOrderStatus.SUBMITTED, Instant.now(), Instant.now(), null, "{}")));
     }
+
+    private static StrategyOrder buyWithStatus(StrategyOrderStatus status, String filled) {
+        Instant at = Instant.parse("2026-11-28T22:00:00Z");
+        return new StrategyOrder("o-" + status, "s1", StrategyStage.BUY_LIMIT_1, "", "c-" + status, "NVDA",
+                StrategyOrderSide.BUY, StrategyOrderType.LIMIT, new BigDecimal("128.00"), BigDecimal.ZERO,
+                new BigDecimal("5"), new BigDecimal(filled), new BigDecimal("128.00"), status, at, at.plusSeconds(60),
+                status == StrategyOrderStatus.FILLED ? at.plusSeconds(60) : null, "{}");
+    }
+
+    private static com.neuralarc.model.StrategyExecutionEvent audit(com.neuralarc.model.StrategyEventType type, String message) {
+        return new com.neuralarc.model.StrategyExecutionEvent("e-" + type, "s1", type, message, "{}",
+                Instant.parse("2026-11-28T22:16:00Z"));
+    }
+
+    private static String label(List<StrategyOrder> orders, com.neuralarc.model.StrategyExecutionEvent... events) {
+        return new RuleTriggeredHistoryPresenter().buildLabel("Current", orders, List.of(events), instant -> "t");
+    }
+
+    private static final String FAILURE_SPAN = "<span style='color:#B71C1C; background-color:#FFF59D;'>";
+    private static final String SUCCESS_SPAN = "<span style='color:" + RuleTriggeredHistoryPresenter.SUCCESS_COLOR + ";'>";
+    private static final String WARNING_SPAN = "<span style='color:" + RuleTriggeredHistoryPresenter.WARNING_COLOR + ";'>";
+
+    @Test
+    void aFillIsColouredAsSuccessAndAPlacementStaysPlain() {
+        String html = label(List.of(buyWithStatus(StrategyOrderStatus.FILLED, "5")));
+
+        assertTrue(html.contains(SUCCESS_SPAN + "Buy Limit 1 filled"), html);
+        assertTrue(html.contains("<td>Buy Limit 1 placed"), "placing is neither success nor failure: " + html);
+    }
+
+    @Test
+    void aBrokerRefusalReadsAsAFailure() {
+        String html = label(List.of(), audit(com.neuralarc.model.StrategyEventType.BUY_WAITING_FOR_FUNDS,
+                "BUY_LIMIT_1 buy of 5 @ $128.00 rejected by the broker for insufficient buying power."));
+
+        assertTrue(html.contains(FAILURE_SPAN + "Waiting for funds: BUY_LIMIT_1"), html);
+    }
+
+    @Test
+    void waitingAndStandingDownAreWarningsAndRearmingIsSuccess() {
+        String html = label(List.of(),
+                audit(com.neuralarc.model.StrategyEventType.BUY_WAITING_FOR_FUNDS, "BASE_BUY not placed yet."),
+                audit(com.neuralarc.model.StrategyEventType.LOSS_LEVEL_STOOD_DOWN, "cancelled."),
+                audit(com.neuralarc.model.StrategyEventType.LOSS_LEVEL_REARMED, "placed again."));
+
+        assertTrue(html.contains(WARNING_SPAN + "Waiting for funds: BASE_BUY not placed yet."), html);
+        assertTrue(html.contains(WARNING_SPAN + "Stood down: cancelled."), html);
+        assertTrue(html.contains(SUCCESS_SPAN + "Re-armed: placed again."), html);
+    }
+
+    @Test
+    void aFailedOrderKeepsTheFailureHighlight() {
+        String html = label(List.of(buyWithStatus(StrategyOrderStatus.REJECTED, "0")));
+
+        assertTrue(html.contains(FAILURE_SPAN + "Buy Limit 1 rejected"), html);
+    }
+
+    private static com.neuralarc.model.StrategyExecutionEvent refusal(String id, String at, String message) {
+        return new com.neuralarc.model.StrategyExecutionEvent(id, "s1",
+                com.neuralarc.model.StrategyEventType.BUY_WAITING_FOR_FUNDS, message, "{}", Instant.parse(at));
+    }
+
+    private static final String REFUSED = "BUY_LIMIT_1 buy of 5 @ $128.00 rejected by the broker.";
+
+    @Test
+    void repeatedIdenticalRefusalsCollapseIntoOneLineWithACountAndTimeSpan() {
+        // NVDA: the same refusal on every retry filled all six visible lines.
+        String html = new RuleTriggeredHistoryPresenter().buildLabel("Current", List.of(), List.of(
+                refusal("e3", "2026-11-28T22:45:00Z", REFUSED),
+                refusal("e1", "2026-11-28T22:16:00Z", REFUSED),
+                refusal("e2", "2026-11-28T22:20:00Z", REFUSED)), Instant::toString);
+
+        assertEquals(1, html.split("Waiting for funds", -1).length - 1, html);
+        assertTrue(html.contains(REFUSED + " x3"), html);
+        assertTrue(html.contains("2026-11-28T22:16:00Z → 2026-11-28T22:45:00Z"), html);
+        assertTrue(html.contains(FAILURE_SPAN + "Waiting for funds"), "keeps the failure colour");
+    }
+
+    @Test
+    void aDifferentDecisionInBetweenKeepsTheRunsApart() {
+        String html = new RuleTriggeredHistoryPresenter().buildLabel("Current", List.of(), List.of(
+                refusal("e1", "2026-11-28T22:00:00Z", REFUSED),
+                refusal("e2", "2026-11-28T22:05:00Z", REFUSED),
+                new com.neuralarc.model.StrategyExecutionEvent("e3", "s1",
+                        com.neuralarc.model.StrategyEventType.LOSS_LEVEL_REARMED, "placed again.", "{}",
+                        Instant.parse("2026-11-28T22:10:00Z")),
+                refusal("e4", "2026-11-28T22:15:00Z", REFUSED)), Instant::toString);
+
+        assertEquals(2, html.split("Waiting for funds", -1).length - 1, html);
+        assertTrue(html.contains(REFUSED + " x2"), html);
+        assertTrue(html.indexOf(" x2") < html.indexOf("Re-armed"), "sequence preserved");
+    }
+
+    @Test
+    void differentMessagesAreNeverMerged() {
+        String html = new RuleTriggeredHistoryPresenter().buildLabel("Current", List.of(), List.of(
+                refusal("e1", "2026-11-28T22:00:00Z", REFUSED),
+                refusal("e2", "2026-11-28T22:05:00Z", REFUSED.replace("128.00", "120.00"))), Instant::toString);
+
+        assertEquals(2, html.split("Waiting for funds", -1).length - 1, html);
+        assertTrue(!html.contains(" x2"), html);
+    }
 }

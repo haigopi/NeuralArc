@@ -22,6 +22,11 @@ import java.util.stream.Collectors;
 final class RuleTriggeredHistoryPresenter {
     private static final String FAILURE_COLOR = "#B71C1C";
     private static final String FAILURE_BACKGROUND = "#FFF59D";
+    /** Text colours for results that went through and for ones held back, readable on the dark theme. */
+    static final String SUCCESS_COLOR = "#6CC9A8";
+    static final String WARNING_COLOR = "#E0A828";
+    /** A broker refusal recorded as an audit event reads as a failure, like a failed order. */
+    private static final String BROKER_REJECTION_MARKER = "rejected by the broker";
 
     /** Most recent steps shown inline; the section is a plain label with no scrollbar. */
     private static final int MAX_INLINE_ENTRIES = 6;
@@ -85,10 +90,15 @@ final class RuleTriggeredHistoryPresenter {
 
     private String entryHtml(HistoryEntry entry) {
         String escaped = escape(entry.eventText());
-        return entry.failure()
-                ? "<span style='color:" + FAILURE_COLOR + "; background-color:" + FAILURE_BACKGROUND + ";'>"
-                + escaped + "</span>"
-                : escaped;
+        if (entry.failure()) {
+            return "<span style='color:" + FAILURE_COLOR + "; background-color:" + FAILURE_BACKGROUND + ";'>"
+                    + escaped + "</span>";
+        }
+        return switch (entry.tone()) {
+            case SUCCESS -> "<span style='color:" + SUCCESS_COLOR + ";'>" + escaped + "</span>";
+            case WARNING -> "<span style='color:" + WARNING_COLOR + ";'>" + escaped + "</span>";
+            case NEUTRAL -> escaped;
+        };
     }
 
     /** The event types that belong in the timeline: decisions with a reason that placed no order. */
@@ -100,16 +110,52 @@ final class RuleTriggeredHistoryPresenter {
     private List<HistoryEntry> historyEntries(List<StrategyOrder> orders, List<StrategyExecutionEvent> auditEvents,
                                               Function<Instant, String> timestampFormatter) {
         List<HistoryEntry> entries = new ArrayList<>(orderEntries(orders, timestampFormatter));
-        if (auditEvents != null) {
-            for (StrategyExecutionEvent event : auditEvents) {
-                if (event != null && AUDIT_TYPES.contains(event.eventType())) {
-                    entries.add(entry(event.createdAt(), timestampFormatter,
-                            auditLabel(event.eventType()) + event.message(), false));
-                }
-            }
-        }
+        entries.addAll(auditEntries(auditEvents, timestampFormatter));
         entries.sort(Comparator.comparing(HistoryEntry::when, Comparator.nullsLast(Comparator.naturalOrder())));
         return entries;
+    }
+
+    /**
+     * The audit decisions, with a run of identical ones shown once as "... x6" spanning its first and last
+     * time: a buy refused on every retry would otherwise push all other history out of the visible lines.
+     * Only an unbroken run is merged, so a different decision in between keeps the sequence readable. The
+     * merged line sorts by its latest occurrence, because it describes what is still happening.
+     */
+    private List<HistoryEntry> auditEntries(List<StrategyExecutionEvent> auditEvents,
+                                            Function<Instant, String> timestampFormatter) {
+        if (auditEvents == null) {
+            return List.of();
+        }
+        List<StrategyExecutionEvent> ordered = auditEvents.stream()
+                .filter(event -> event != null && AUDIT_TYPES.contains(event.eventType()))
+                .sorted(Comparator.comparing(StrategyExecutionEvent::createdAt))
+                .toList();
+        List<HistoryEntry> entries = new ArrayList<>();
+        int start = 0;
+        while (start < ordered.size()) {
+            StrategyExecutionEvent first = ordered.get(start);
+            int end = start + 1;
+            while (end < ordered.size() && ordered.get(end).eventType() == first.eventType()
+                    && ordered.get(end).message().equals(first.message())) {
+                end++;
+            }
+            Instant lastAt = ordered.get(end - 1).createdAt();
+            String timeText = format(first.createdAt(), timestampFormatter);
+            String text = auditLabel(first.eventType()) + first.message();
+            if (end - start > 1) {
+                timeText += " → " + format(lastAt, timestampFormatter);
+                text += " x" + (end - start);
+            }
+            entries.add(new HistoryEntry(lastAt, timeText, text,
+                    first.message().contains(BROKER_REJECTION_MARKER), auditTone(first.eventType())));
+            start = end;
+        }
+        return entries;
+    }
+
+    /** Re-arming puts a buy back to work; standing down or waiting for funds holds one back. */
+    private static Tone auditTone(StrategyEventType type) {
+        return type == StrategyEventType.LOSS_LEVEL_REARMED ? Tone.SUCCESS : Tone.WARNING;
     }
 
     static String auditLabel(StrategyEventType type) {
@@ -189,12 +235,12 @@ final class RuleTriggeredHistoryPresenter {
         if (order.status() == StrategyOrderStatus.PARTIALLY_FILLED && positive(order.filledQuantity())) {
             entries.add(entry(order.updatedAt(), timestampFormatter,
                     label + " partially filled" + fillPrice(order) + averagedInSuffix(order, runningAverage) + orderRef(order),
-                    false));
+                    Tone.SUCCESS));
         } else if (order.status() == StrategyOrderStatus.FILLED) {
             String completion = order.side() == StrategyOrderSide.SELL ? "sold" : "filled";
             entries.add(entry(order.filledAt() == null ? order.updatedAt() : order.filledAt(), timestampFormatter,
                     label + " " + completion + fillPrice(order) + averagedInSuffix(order, runningAverage) + orderRef(order),
-                    false));
+                    Tone.SUCCESS));
         } else if (order.status() == StrategyOrderStatus.CANCELED
                 || order.status() == StrategyOrderStatus.REJECTED
                 || order.status() == StrategyOrderStatus.FAILED) {
@@ -226,6 +272,10 @@ final class RuleTriggeredHistoryPresenter {
             return "";
         }
         return " - averaged in @ $" + average.toPlainString();
+    }
+
+    private HistoryEntry entry(Instant when, Function<Instant, String> timestampFormatter, String eventText, Tone tone) {
+        return new HistoryEntry(when, format(when, timestampFormatter), eventText, false, tone);
     }
 
     private HistoryEntry entry(Instant when, Function<Instant, String> timestampFormatter, String eventText, boolean failure) {
@@ -390,7 +440,13 @@ final class RuleTriggeredHistoryPresenter {
         return normalized.contains(" failed") || normalized.contains(" rejected");
     }
 
-    private record HistoryEntry(Instant when, String timeText, String eventText, boolean failure) {
+    private enum Tone { NEUTRAL, SUCCESS, WARNING }
+
+    /** {@code failure} keeps the highlighted failure style; otherwise {@code tone} picks the text colour. */
+    private record HistoryEntry(Instant when, String timeText, String eventText, boolean failure, Tone tone) {
+        HistoryEntry(Instant when, String timeText, String eventText, boolean failure) {
+            this(when, timeText, eventText, failure, Tone.NEUTRAL);
+        }
     }
 
     /**
