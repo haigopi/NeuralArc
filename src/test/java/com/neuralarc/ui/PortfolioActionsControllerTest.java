@@ -1003,6 +1003,77 @@ class PortfolioActionsControllerTest {
     }
 
     @Test
+    void lossHarvestSellsOnlyTheTickedLosersThatStillFitInsideTheGains() throws Exception {
+        FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
+        ManagedStrategy big = AverageDownTestEntries.position("BIG", 10, "10", "5");      // -50
+        ManagedStrategy mid = AverageDownTestEntries.position("MID", 10, "10", "8");      // -20 (under the minimum)
+        ManagedStrategy small = AverageDownTestEntries.position("SMALL", 10, "10", "6.5"); // -35
+        ManagedStrategy winner = AverageDownTestEntries.position("WIN", 10, "10", "12");
+        gateway.current = List.of(big, mid, small, winner);
+        gateway.harvestGains = new BigDecimal("60");
+        gateway.harvestChoice = Optional.of(new LossHarvestSelection(
+                SellSubmissionType.MARKET, java.util.Set.of("BIG-id", "SMALL-id", "WIN-id")));
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+
+        assertTrue(controller.handleLossHarvest(false));
+
+        assertTrue(awaitUntil(() -> !gateway.soldStrategyIds.isEmpty()));
+        assertEquals(java.util.List.of("BIG"), gateway.harvestPlansShown.get(0).sales().stream()
+                        .map(ThresholdSellCandidates.Candidate::symbol).toList(),
+                "BIG (-50) fits inside the $60 of gains; SMALL (-35) would push the total to $85");
+        assertEquals(java.util.Set.of("BIG-id"), new java.util.HashSet<>(gateway.soldStrategyIds),
+                "SMALL was ticked but does not fit, WIN is not a loser");
+        assertEquals(List.of(SellSubmissionType.MARKET), gateway.soldTypes);
+    }
+
+    @Test
+    void lossHarvestDropsALoserThatFellPastTheGainsWhileThePromptWasOpen() throws Exception {
+        FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
+        ManagedStrategy first = AverageDownTestEntries.position("ONE", 10, "10", "7");   // -30
+        ManagedStrategy second = AverageDownTestEntries.position("TWO", 10, "10", "7.5"); // -25
+        gateway.current = List.of(first, second);
+        gateway.harvestGains = new BigDecimal("60");
+        gateway.harvestChoice = Optional.of(new LossHarvestSelection(
+                SellSubmissionType.LIMIT, java.util.Set.of("ONE-id", "TWO-id")));
+        gateway.onHarvestChoice = () -> gateway.harvestGains = new BigDecimal("40");
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+
+        controller.handleLossHarvest(false);
+
+        assertTrue(awaitUntil(() -> !gateway.soldStrategyIds.isEmpty()));
+        assertEquals(java.util.Set.of("ONE-id"), new java.util.HashSet<>(gateway.soldStrategyIds),
+                "the gains shrank to $40, so only the $30 loser still fits");
+    }
+
+    @Test
+    void lossHarvestDoesNothingWhenTheOperatorSaysNotNow() {
+        FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
+        gateway.current = List.of(AverageDownTestEntries.position("BIG", 10, "10", "5"));
+        gateway.harvestGains = new BigDecimal("100");
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+
+        assertTrue(controller.handleLossHarvest(true), "the prompt was shown, so the day counts as prompted");
+
+        assertTrue(gateway.soldStrategyIds.isEmpty());
+    }
+
+    @Test
+    void automaticLossHarvestStaysSilentWithoutGainsButTheMenuExplains() {
+        FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
+        gateway.current = List.of(AverageDownTestEntries.position("BIG", 10, "10", "5"));
+        gateway.harvestGains = new BigDecimal("-20");
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+
+        assertFalse(controller.handleLossHarvest(true));
+        assertTrue(gateway.shownMessages.isEmpty());
+        assertTrue(gateway.harvestPlansShown.isEmpty());
+
+        assertFalse(controller.handleLossHarvest(false));
+        assertEquals(1, gateway.shownMessages.size());
+        assertTrue(gateway.harvestPlansShown.isEmpty());
+    }
+
+    @Test
     void reconcileAddsTheMissingBrokerFillAfterTheOperatorApproves() throws Exception {
         FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
         ManagedStrategy rdw = AverageDownTestEntries.position("RDW", 4, "10", "11");
@@ -1065,6 +1136,10 @@ class PortfolioActionsControllerTest {
         private final CountDownLatch sellTriggersEntered = new CountDownLatch(2);
         private final java.util.List<String> updatedStrategyIds = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         private Optional<ThresholdSellSelection> thresholdChoice = Optional.empty();
+        private BigDecimal harvestGains = BigDecimal.ZERO;
+        private Optional<LossHarvestSelection> harvestChoice = Optional.empty();
+        private Runnable onHarvestChoice = () -> { };
+        private final List<LossHarvestPlanner.Plan> harvestPlansShown = new java.util.ArrayList<>();
         private Optional<java.util.Set<CancelBuyOrdersSelection.Kind>> cancelBuyChoice = Optional.empty();
         private Optional<java.util.Set<CleanUpGridsSelection.Kind>> cleanUpChoice = Optional.empty();
         private java.util.List<com.neuralarc.api.AlpacaOrderData> brokerHistory = java.util.List.of();
@@ -1186,6 +1261,14 @@ class PortfolioActionsControllerTest {
         }
         @Override public Optional<ThresholdSellSelection> chooseThresholdSell(List<ManagedStrategy> scope) {
             return thresholdChoice;
+        }
+        @Override public BigDecimal realizedGainsYearToDate() {
+            return harvestGains;
+        }
+        @Override public Optional<LossHarvestSelection> chooseLossHarvest(LossHarvestPlanner.Plan plan) {
+            harvestPlansShown.add(plan);
+            onHarvestChoice.run();
+            return harvestChoice;
         }
         @Override public java.util.Optional<AverageLosingPositionsSelection> chooseAverageLosingPositions(List<ManagedStrategy> targets) {
             return java.util.Optional.empty();

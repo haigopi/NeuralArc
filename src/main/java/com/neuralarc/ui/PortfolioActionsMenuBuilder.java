@@ -88,6 +88,12 @@ final class PortfolioActionsMenuBuilder {
                                 "icons/submit.svg",
                                 controller::handlePositionAllSellProfitThresholdPercentage)
                 )),
+                new PortfolioActionsMenu.Group("Year-End Tax", "icons/delete.svg", List.of(
+                        new PortfolioActionsMenu.Entry("Harvest Tax Losses",
+                                "Sell losing positions to offset this year's realized gains, without going past them.",
+                                "icons/delete.svg",
+                                () -> controller.handleLossHarvest(false))
+                )),
                 new PortfolioActionsMenu.Group("Buy More", "icons/add-stock-strategy.svg", List.of(
                         new PortfolioActionsMenu.Entry("Import Stocks",
                                 "Add stocks you already hold to the grid as tracked strategies.",

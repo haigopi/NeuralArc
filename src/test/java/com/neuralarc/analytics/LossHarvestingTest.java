@@ -127,47 +127,6 @@ class LossHarvestingTest {
         assertTrue(report.headline().contains("nothing to harvest"), report.headline());
     }
 
-    @Test
-    void realisedGainsCountOnlyTheSellsThatFilledThisYear() {
-        // Bought 10 at 100 last year; sold 5 at 120 last year and 5 at 130 this year.
-        List<LossHarvesting.Fill> fills = List.of(
-                fill(true, "10", "100", 2025, 3, 4),
-                fill(false, "5", "120", 2025, 9, 9),
-                fill(false, "5", "130", 2026, 2, 2));
-
-        assertEquals(new BigDecimal("150.00"), LossHarvesting.realizedInYear(fills, 2026));
-        assertEquals(new BigDecimal("100.00"), LossHarvesting.realizedInYear(fills, 2025));
-    }
-
-    @Test
-    void earlierBuysStillShapeTheAverageCostThisYearsSellsAreMeasuredAgainst() {
-        // 10 at 100 last year and 10 at 140 this year average 120; selling 10 at 130 books 100.
-        List<LossHarvesting.Fill> fills = List.of(
-                fill(true, "10", "100", 2025, 5, 1),
-                fill(true, "10", "140", 2026, 1, 8),
-                fill(false, "10", "130", 2026, 6, 1));
-
-        assertEquals(new BigDecimal("100.00"), LossHarvesting.realizedInYear(fills, 2026));
-    }
-
-    @Test
-    void fillsOutOfOrderAreReplayedByDateAndStraySellsIgnored() {
-        List<LossHarvesting.Fill> shuffled = List.of(
-                fill(false, "5", "130", 2026, 2, 2),
-                fill(true, "10", "100", 2026, 1, 2));
-
-        assertEquals(new BigDecimal("150.00"), LossHarvesting.realizedInYear(shuffled, 2026));
-        assertEquals(BigDecimal.ZERO.setScale(2),
-                LossHarvesting.realizedInYear(List.of(fill(false, "5", "130", 2026, 2, 2)), 2026),
-                "a sell with nothing held books nothing");
-        assertEquals(BigDecimal.ZERO.setScale(2), LossHarvesting.realizedInYear(null, 2026));
-    }
-
-    private static LossHarvesting.Fill fill(boolean buy, String quantity, String price, int year, int month, int day) {
-        return new LossHarvesting.Fill(buy, new BigDecimal(quantity), new BigDecimal(price),
-                LocalDate.of(year, month, day));
-    }
-
     private static LossHarvesting.Position losing(String symbol, String pnl, int shares) {
         return new LossHarvesting.Position(symbol, "Growth", shares, new BigDecimal(pnl), -10.0, 45, false);
     }

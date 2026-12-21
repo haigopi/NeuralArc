@@ -118,6 +118,16 @@ final class PortfolioActionsController {
             return Optional.empty();
         }
 
+        /** Net realized P&L this year for the viewed mode: the gains a loss harvest may offset. */
+        default BigDecimal realizedGainsYearToDate() {
+            return BigDecimal.ZERO;
+        }
+
+        /** Reviews the losers a harvest would sell; empty when the operator declines. */
+        default Optional<LossHarvestSelection> chooseLossHarvest(LossHarvestPlanner.Plan plan) {
+            return Optional.empty();
+        }
+
         /** Which buy kinds to cancel, given a count per kind; empty when the operator backs out. */
         default Optional<java.util.Set<CancelBuyOrdersSelection.Kind>> chooseCancelBuyOrders(
                 java.util.Map<CancelBuyOrdersSelection.Kind, Integer> counts) {
@@ -1343,6 +1353,64 @@ final class PortfolioActionsController {
         gateway.log(report.logPrefix() + " selling " + targets.size() + " position(s) with "
                 + chosen.rule().describe() + " (" + chosen.submissionType() + ").");
         runSellAction(report, targets, () -> sellTargets(targets, chosen.submissionType()));
+    }
+
+    /**
+     * Year-end loss harvesting: sells losing positions whose combined loss offsets this year's realized
+     * gains, never more. {@code automatic} is the mouse-triggered prompt, which stays silent when there
+     * is nothing to harvest; the menu entry explains instead.
+     *
+     * @return true when the prompt was shown to the operator
+     */
+    boolean handleLossHarvest(boolean automatic) {
+        SellReport report = SellReport.named("Year-End Loss Harvesting");
+        BigDecimal gains = gateway.realizedGainsYearToDate();
+        LossHarvestPlanner.Plan plan = LossHarvestPlanner.plan(gains, lossHarvestCandidates(gateway.currentStrategies()));
+        if (plan.isEmpty()) {
+            if (!automatic) {
+                String reason = plan.target().signum() <= 0
+                        ? "There are no net realized gains this year to offset, so there is nothing to harvest."
+                        : "No open position has a loss that fits within this year's realized gains of $"
+                                + plan.target().toPlainString() + ".";
+                gateway.actionSkipped(report.menuLabel(), reason);
+                gateway.showMessage(reason, report.dialogTitle(), JOptionPane.INFORMATION_MESSAGE);
+            }
+            return false;
+        }
+        Optional<LossHarvestSelection> selection = gateway.chooseLossHarvest(plan);
+        if (selection.isEmpty()) {
+            gateway.actionCanceled(report.menuLabel());
+            return true;
+        }
+        LossHarvestSelection chosen = selection.get();
+        // Prices and fills move while the prompt is open: re-plan against live numbers so a loser that
+        // no longer fits inside the gains is dropped instead of over-harvesting.
+        List<ManagedStrategy> scope = gateway.currentStrategies();
+        LossHarvestPlanner.Plan confirmed = LossHarvestPlanner.replanChosen(
+                gateway.realizedGainsYearToDate(), lossHarvestCandidates(scope), chosen.strategyIds());
+        java.util.Set<String> confirmedIds = new java.util.HashSet<>();
+        confirmed.sales().forEach(sale -> confirmedIds.add(sale.strategyId()));
+        List<ManagedStrategy> targets = new LossHarvestSelection(chosen.submissionType(), confirmedIds)
+                .selectedFrom(scope, ThresholdSellCandidates::isSellable);
+        if (targets.size() < chosen.strategyIds().size()) {
+            gateway.log(report.logPrefix() + " " + (chosen.strategyIds().size() - targets.size())
+                    + " selected position(s) were left out: no longer a loss, no longer sellable, or past the realized gains.");
+        }
+        if (targets.isEmpty()) {
+            gateway.actionSkipped(report.menuLabel(), "No selected position still qualifies.");
+            gateway.showMessage("None of the selected positions can be harvested any more.",
+                    report.dialogTitle(), JOptionPane.INFORMATION_MESSAGE);
+            return true;
+        }
+        gateway.log(report.logPrefix() + " selling " + targets.size() + " losing position(s) to realize $"
+                + confirmed.harvested().toPlainString() + " against $" + confirmed.target().toPlainString()
+                + " of realized gains (" + chosen.submissionType() + ").");
+        runSellAction(report, targets, () -> sellTargets(targets, chosen.submissionType()));
+        return true;
+    }
+
+    private static List<ThresholdSellCandidates.Candidate> lossHarvestCandidates(List<ManagedStrategy> scope) {
+        return ThresholdSellCandidates.collect(scope, id -> "");
     }
 
     void handleSellAction(PortfolioActionsSupport.Scope scope, SellSubmissionType submissionType) {

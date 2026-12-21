@@ -1080,6 +1080,16 @@ public class TradingFrame extends JFrame {
       }
 
       @Override
+      public BigDecimal realizedGainsYearToDate() {
+        return TradingFrame.this.realizedGainsYearToDate(selectedViewMode);
+      }
+
+      @Override
+      public Optional<LossHarvestSelection> chooseLossHarvest(LossHarvestPlanner.Plan plan) {
+        return LossHarvestDialog.show(TradingFrame.this, plan, "All Stocks · " + selectedModeLabel());
+      }
+
+      @Override
       public Optional<BigDecimal> chooseSellProfitThresholdPercent(List<ManagedStrategy> targets) {
         return TradingFrame.this.chooseSellProfitThresholdPercent(targets);
       }
@@ -1297,6 +1307,7 @@ public class TradingFrame extends JFrame {
         userActionLog.failed(actionName, reason);
       }
     });
+    installLossHarvestPrompt();
     portfolioCaptureRuns = new PortfolioCaptureRuns(
         new PortfolioCaptureRuns.Host() {
           @Override
@@ -4196,6 +4207,15 @@ public class TradingFrame extends JFrame {
     configureButtonShortcut(settingsButton, KeyEvent.VK_T,
         KeyStroke.getKeyStroke(KeyEvent.VK_T, InputEvent.CTRL_DOWN_MASK | InputEvent.ALT_DOWN_MASK),
         "settings");
+    // Year-end loss harvesting straight from the keyboard, any time of year: same flow as the menu entry.
+    KeyStroke harvestKey = KeyStroke.getKeyStroke(KeyEvent.VK_H, InputEvent.CTRL_DOWN_MASK | InputEvent.ALT_DOWN_MASK);
+    getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(harvestKey, "harvestTaxLosses");
+    getRootPane().getActionMap().put("harvestTaxLosses", new AbstractAction() {
+      @Override
+      public void actionPerformed(java.awt.event.ActionEvent event) {
+        portfolioActionsController.handleLossHarvest(false);
+      }
+    });
     // The palette has no button of its own: it is the keyboard's way into the same actions, on the
     // platform's usual "find a command" chord.
     KeyStroke paletteKey = KeyStroke.getKeyStroke(KeyEvent.VK_K,
@@ -10864,8 +10884,9 @@ public class TradingFrame extends JFrame {
           log("[RISK] Could not fetch broker positions for reconciliation: " + ex.getMessage());
         }
         RiskDashboardPanel panel = new RiskDashboardPanel(modeLabel, riskReport, positionRisks, reconciliation,
-            LossHarvesting.analyze(lossHarvestingPositions(), realizedGainsThisYear(), java.time.LocalDate.now()));
-        new RiskDashboardDialog(TradingFrame.this, panel).setVisible(true);
+            LossHarvesting.analyze(lossHarvestingPositions(), realizedGainsYearToDate(selectedViewMode), java.time.LocalDate.now()));
+        new RiskDashboardDialog(TradingFrame.this, panel,
+            () -> portfolioActionsController.handleLossHarvest(false)).setVisible(true);
       }
     }.execute();
   }
@@ -10910,47 +10931,39 @@ public class TradingFrame extends JFrame {
   // fills to track average cost — mirrors realizedPnlForOrders but keeps each trade for win rate.
   private java.util.List<WorkspaceAccounting.RealizedSell> realizedSellsForStrategy(
       String workspaceId, List<StrategyOrder> orders, java.time.LocalDate today) {
-    List<StrategyOrder> filledOrders = orders.stream()
-        .filter(order -> order.status() == StrategyOrderStatus.FILLED || order.status() == StrategyOrderStatus.PARTIALLY_FILLED)
-        .filter(order -> StrategyOrderFillSupport.resolvedFilledQuantity(order).compareTo(BigDecimal.ZERO) > 0)
-        .sorted(Comparator
-            .comparing(StrategyOrder::filledAt, Comparator.nullsLast(Comparator.naturalOrder()))
-            .thenComparing(StrategyOrder::submittedAt, Comparator.nullsLast(Comparator.naturalOrder())))
+    java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+    return RealizedSellReplay.replay(orders).stream()
+        .map(sell -> new WorkspaceAccounting.RealizedSell(workspaceId, sell.realizedPnl(), sell.isOn(today, zone)))
         .toList();
+  }
 
-    java.util.List<WorkspaceAccounting.RealizedSell> result = new java.util.ArrayList<>();
-    BigDecimal positionQty = BigDecimal.ZERO;
-    BigDecimal averageCost = BigDecimal.ZERO;
-    for (StrategyOrder order : filledOrders) {
-      BigDecimal quantity = StrategyOrderFillSupport.resolvedFilledQuantity(order);
-      BigDecimal fillPrice = StrategyOrderFillSupport.resolvedFillPrice(order);
-      if (order.side() == StrategyOrderSide.BUY) {
-        BigDecimal runningCost = averageCost.multiply(positionQty).add(fillPrice.multiply(quantity));
-        positionQty = positionQty.add(quantity);
-        if (positionQty.compareTo(BigDecimal.ZERO) > 0) {
-          averageCost = runningCost.divide(positionQty, 8, java.math.RoundingMode.HALF_UP);
-        }
+  /**
+   * Year-end loss-harvest prompt: during the last week of December, the first mouse movement of a day
+   * (Live view, window in front) offers to sell losers that offset the year's realized gains.
+   */
+  private void installLossHarvestPrompt() {
+    new LossHarvestPromptTrigger(
+        LossHarvestWindow.persistent(),
+        java.time.LocalDate::now,
+        System::currentTimeMillis,
+        javax.swing.SwingUtilities::invokeLater,
+        () -> selectedViewMode == StrategyMode.LIVE && isActive() && portfolioActionsController.handleLossHarvest(true))
+        .install();
+  }
+
+  /** Net realized P&L this calendar year for a mode, across every strategy in it, archived ones included. */
+  private BigDecimal realizedGainsYearToDate(StrategyMode mode) {
+    java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+    int year = java.time.LocalDate.now(zone).getYear();
+    BigDecimal total = BigDecimal.ZERO;
+    for (ManagedStrategy entry : strategies) {
+      if (entry == null || entry.strategy == null || entry.strategy.mode() != mode) {
         continue;
       }
-      com.neuralarc.service.SellBasis.Result basis = com.neuralarc.service.SellBasis.of(
-          fillPrice, quantity, positionQty, averageCost,
-          com.neuralarc.service.SellBasis.brokerAverageEntry(order));
-      if (basis.isEmpty()) {
-        continue;
-      }
-      BigDecimal realized = Monetary.round(basis.realized());
-      java.time.Instant when = order.filledAt() != null ? order.filledAt() : order.submittedAt();
-      boolean isToday = when != null
-          && java.time.LocalDate.ofInstant(when, java.time.ZoneId.systemDefault()).equals(today);
-      result.add(new WorkspaceAccounting.RealizedSell(workspaceId, realized, isToday));
-      // Only the tracked shares leave the tracked position, however the sale was priced.
-      positionQty = positionQty.subtract(quantity.min(positionQty.max(BigDecimal.ZERO)));
-      if (positionQty.compareTo(BigDecimal.ZERO) <= 0) {
-        positionQty = BigDecimal.ZERO;
-        averageCost = BigDecimal.ZERO;
-      }
+      total = total.add(RealizedSellReplay.netInYear(
+          RealizedSellReplay.replay(strategyOrderRepository.findByStrategyId(entry.strategy.id())), year, zone));
     }
-    return result;
+    return Monetary.round(total);
   }
 
   /**
@@ -12196,39 +12209,6 @@ public class TradingFrame extends JFrame {
     }
     return first == null ? 0L : java.time.temporal.ChronoUnit.DAYS.between(
         java.time.LocalDate.ofInstant(first, java.time.ZoneId.systemDefault()), java.time.LocalDate.now());
-  }
-
-  /**
-   * Profit booked by sells that filled this calendar year, across the viewed mode.
-   */
-  private BigDecimal realizedGainsThisYear() {
-    int year = java.time.LocalDate.now().getYear();
-    BigDecimal realized = BigDecimal.ZERO;
-    for (ManagedStrategy entry : strategies) {
-      if (entry.strategy.mode() != selectedViewMode) {
-        continue;
-      }
-      realized = realized.add(LossHarvesting.realizedInYear(fillsForStrategy(entry.strategy.id()), year));
-    }
-    return Monetary.round(realized);
-  }
-
-  private java.util.List<LossHarvesting.Fill> fillsForStrategy(String strategyId) {
-    java.util.List<LossHarvesting.Fill> fills = new java.util.ArrayList<>();
-    for (StrategyOrder order : strategyOrderRepository.findByStrategyId(strategyId)) {
-      if (order.status() != StrategyOrderStatus.FILLED && order.status() != StrategyOrderStatus.PARTIALLY_FILLED) {
-        continue;
-      }
-      BigDecimal quantity = StrategyOrderFillSupport.resolvedFilledQuantity(order);
-      java.time.Instant when = order.filledAt() != null ? order.filledAt() : order.submittedAt();
-      if (quantity.signum() <= 0 || when == null) {
-        continue;
-      }
-      fills.add(new LossHarvesting.Fill(order.side() == StrategyOrderSide.BUY, quantity,
-          StrategyOrderFillSupport.resolvedFillPrice(order),
-          java.time.LocalDate.ofInstant(when, java.time.ZoneId.systemDefault())));
-    }
-    return fills;
   }
 
   /**

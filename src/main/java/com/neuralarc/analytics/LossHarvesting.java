@@ -38,52 +38,6 @@ public final class LossHarvesting {
     private LossHarvesting() {
     }
 
-    /** One filled trade, enough to replay what each sell actually booked. */
-    public record Fill(boolean buy, BigDecimal quantity, BigDecimal price, LocalDate date) {
-    }
-
-    /**
-     * Profit booked by sells that filled during {@code year}. Every fill is replayed so each sell is
-     * measured against the average cost at that moment; trades from earlier years still shape that
-     * average, but only this year's sells count toward the total.
-     */
-    public static BigDecimal realizedInYear(List<Fill> fills, int year) {
-        if (fills == null) {
-            return Monetary.round(BigDecimal.ZERO);
-        }
-        List<Fill> ordered = fills.stream()
-                .filter(fill -> fill != null && fill.date() != null && fill.quantity() != null
-                        && fill.quantity().signum() > 0)
-                .sorted(Comparator.comparing(Fill::date))
-                .toList();
-        BigDecimal held = BigDecimal.ZERO;
-        BigDecimal averageCost = BigDecimal.ZERO;
-        BigDecimal realized = BigDecimal.ZERO;
-        for (Fill fill : ordered) {
-            BigDecimal price = fill.price() == null ? BigDecimal.ZERO : fill.price();
-            if (fill.buy()) {
-                BigDecimal runningCost = averageCost.multiply(held).add(price.multiply(fill.quantity()));
-                held = held.add(fill.quantity());
-                if (held.signum() > 0) {
-                    averageCost = runningCost.divide(held, 8, java.math.RoundingMode.HALF_UP);
-                }
-                continue;
-            }
-            BigDecimal sold = fill.quantity().min(held.max(BigDecimal.ZERO));
-            if (sold.signum() <= 0) {
-                continue;
-            }
-            if (fill.date().getYear() == year) {
-                realized = realized.add(price.subtract(averageCost).multiply(sold));
-            }
-            held = held.subtract(sold);
-            if (held.signum() == 0) {
-                averageCost = BigDecimal.ZERO;
-            }
-        }
-        return Monetary.round(realized);
-    }
-
     /** How long the shares have been held, which decides the rate the loss offsets. */
     public enum Term {
         SHORT,

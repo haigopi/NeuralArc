@@ -101,6 +101,23 @@ public class HelpDialog extends JDialog {
             "These are NeuralArc's automatic order decisions, shown for your review; they are not a recommendation to buy or sell."
         },
         {
+            "Loss Harvesting - What is year-end loss harvesting and when does it appear?",
+            "Selling a losing position realizes its loss, and realized losses offset realized gains, which lowers the tax owed on those gains. NeuralArc offers this in the last week of December (the 25th to the 31st).\n\n" +
+            "- In the Live view, the first time you move the mouse on each of those days, a prompt opens by itself. If you dismiss it with Not Now it stays away until the next day. Nothing is ever sold without you clicking the button.\n" +
+            "- You can open it yourself at any time of year, in Paper or Live: press Ctrl+Alt+H, click Harvest Losses at the bottom of Risk Analysis, use Portfolio Actions, Year-End Tax, Harvest Tax Losses, or type \"harvest\" in the command palette.\n" +
+            "- The prompt lists your losing positions, biggest loss first, each ticked. Untick any you want to keep, choose a limit or market sell, and click the Harvest button to send one sell per ticked position.\n" +
+            "- The prompt needs a realized gain to offset. If this year's net realized P&L is zero or negative, nothing is offered."
+        },
+        {
+            "Loss Harvesting - How does it avoid harvesting too much?",
+            "The target is your net realized gain so far this year, which already has any losses you took earlier subtracted. The plan never sells losers whose combined loss is above it, because losses past the gains would not lower the tax any further and would only close positions for nothing.\n\n" +
+            "- Losers are taken biggest first. One too big for what is left is skipped and smaller ones are still considered, so the total gets close to the target without crossing it.\n" +
+            "- Losses under $25 are ignored: they are not worth a sell order.\n" +
+            "- When you click the button the plan is checked again against current prices and fills. A position that has since recovered, been sold, or would push the total past your gains is left out, and the log says how many were.\n" +
+            "- Only positions with shares and no sell already working are listed.\n\n" +
+            "Wash-sale rule: if you buy the same stock back within 30 days of selling it at a loss (the IRS counts 30 days before and after), the loss is disallowed for now. Strategies that re-enter a symbol can trigger this, so keep them off these symbols for the period. NeuralArc does not check this for you, and this is not tax advice; ask a tax professional."
+        },
+        {
             "Strategies - What happens after a sell?",
             "The result depends on the rule and your strategy settings.\n\n" +
             "- Target sell and profit-hold exits can re-initiate the strategy when repeat cycle is enabled and the position is fully closed.\n" +
