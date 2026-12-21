@@ -1046,6 +1046,50 @@ class PortfolioActionsControllerTest {
     }
 
     @Test
+    void lossHarvestSellsTheLowConvictionLoserAndKeepsTheHighConvictionOne() throws Exception {
+        FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
+        ManagedStrategy strong = AverageDownTestEntries.position("STRONG", 10, "10", "5"); // -50, bigger loss
+        ManagedStrategy weak = AverageDownTestEntries.position("WEAK", 10, "10", "6");     // -40
+        gateway.current = List.of(strong, weak);
+        gateway.harvestGains = new BigDecimal("60");
+        gateway.convictions = java.util.Map.of(
+                "STRONG", conviction("STRONG", 82, com.neuralarc.analytics.HoldConviction.Level.HIGH),
+                "WEAK", conviction("WEAK", 22, com.neuralarc.analytics.HoldConviction.Level.LOW));
+        gateway.harvestChoice = Optional.of(new LossHarvestSelection(SellSubmissionType.LIMIT, java.util.Set.of("WEAK-id")));
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+
+        controller.handleLossHarvest(false);
+
+        assertEquals(1, gateway.assessedSymbols.size(), "analysed once, before planning");
+        assertEquals(java.util.Set.of("STRONG", "WEAK"), java.util.Set.copyOf(gateway.assessedSymbols.get(0)),
+                "every loser is analysed");
+        LossHarvestPlanner.Plan shown = gateway.harvestPlansShown.get(0);
+        assertEquals(List.of("WEAK"), shown.sales().stream().map(ThresholdSellCandidates.Candidate::symbol).toList(),
+                "the weak stock is sold although the strong one has the bigger loss");
+        assertEquals(List.of("STRONG"), shown.kept().stream().map(decision -> decision.candidate().symbol()).toList());
+        assertTrue(shown.rationale().contains("keeps STRONG"), shown.rationale());
+        assertTrue(awaitUntil(() -> !gateway.soldStrategyIds.isEmpty()));
+        assertEquals(java.util.Set.of("WEAK-id"), new java.util.HashSet<>(gateway.soldStrategyIds));
+    }
+
+    @Test
+    void lossHarvestDoesNotAnalyseWhenNoLoserFitsInsideTheGains() {
+        FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
+        gateway.current = List.of(AverageDownTestEntries.position("BIG", 10, "10", "5")); // -50
+        gateway.harvestGains = new BigDecimal("30");
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+
+        assertFalse(controller.handleLossHarvest(true));
+        assertTrue(gateway.assessedSymbols.isEmpty(), "no price history is fetched when nothing could be sold");
+    }
+
+    private static com.neuralarc.analytics.HoldConviction.Assessment conviction(
+            String symbol, int score, com.neuralarc.analytics.HoldConviction.Level level) {
+        return new com.neuralarc.analytics.HoldConviction.Assessment(symbol, score, level,
+                List.of(new com.neuralarc.analytics.HoldConviction.Factor(score - 50, symbol + " test signal")), 250);
+    }
+
+    @Test
     void lossHarvestDoesNothingWhenTheOperatorSaysNotNow() {
         FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
         gateway.current = List.of(AverageDownTestEntries.position("BIG", 10, "10", "5"));
@@ -1140,6 +1184,8 @@ class PortfolioActionsControllerTest {
         private Optional<LossHarvestSelection> harvestChoice = Optional.empty();
         private Runnable onHarvestChoice = () -> { };
         private final List<LossHarvestPlanner.Plan> harvestPlansShown = new java.util.ArrayList<>();
+        private java.util.Map<String, com.neuralarc.analytics.HoldConviction.Assessment> convictions = java.util.Map.of();
+        private final List<List<String>> assessedSymbols = new java.util.ArrayList<>();
         private Optional<java.util.Set<CancelBuyOrdersSelection.Kind>> cancelBuyChoice = Optional.empty();
         private Optional<java.util.Set<CleanUpGridsSelection.Kind>> cleanUpChoice = Optional.empty();
         private java.util.List<com.neuralarc.api.AlpacaOrderData> brokerHistory = java.util.List.of();
@@ -1264,6 +1310,11 @@ class PortfolioActionsControllerTest {
         }
         @Override public BigDecimal realizedGainsYearToDate() {
             return harvestGains;
+        }
+        @Override public java.util.Map<String, com.neuralarc.analytics.HoldConviction.Assessment> assessHoldConviction(
+                List<String> symbols) {
+            assessedSymbols.add(List.copyOf(symbols));
+            return convictions;
         }
         @Override public Optional<LossHarvestSelection> chooseLossHarvest(LossHarvestPlanner.Plan plan) {
             harvestPlansShown.add(plan);

@@ -21,6 +21,7 @@ public class OpenAiRecommendationProvider implements AiRecommendationProvider {
 
     private final AiRecommendationSettings settings;
     private final HttpClient httpClient;
+    private final OpenAiCreditBreaker creditBreaker;
 
     public OpenAiRecommendationProvider(AiRecommendationSettings settings) {
         this(settings, HttpClient.newBuilder()
@@ -29,8 +30,13 @@ public class OpenAiRecommendationProvider implements AiRecommendationProvider {
     }
 
     OpenAiRecommendationProvider(AiRecommendationSettings settings, HttpClient httpClient) {
+        this(settings, httpClient, OpenAiCreditBreaker.shared());
+    }
+
+    OpenAiRecommendationProvider(AiRecommendationSettings settings, HttpClient httpClient, OpenAiCreditBreaker creditBreaker) {
         this.settings = settings == null ? AiRecommendationSettings.defaults() : settings;
         this.httpClient = httpClient;
+        this.creditBreaker = creditBreaker;
     }
 
     @Override
@@ -57,12 +63,25 @@ public class OpenAiRecommendationProvider implements AiRecommendationProvider {
                 .header("Authorization", "Bearer " + settings.openAiApiKey())
                 .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
                 .build();
+        // Refused locally, with no request sent, while the account is known to be out of credit.
+        String apiKey = settings.openAiApiKey();
+        creditBreaker.beforeCall(apiKey);
+        boolean creditSettled = false;
         try {
             for (int attempt = 1; ; attempt++) {
                 HttpResponse<String> response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
                 int status = response.statusCode();
                 if (status >= 200 && status < 300) {
+                    creditBreaker.recordSuccess(apiKey);
+                    creditSettled = true;
                     return parseOpenAiResponse(response.body());
+                }
+                if (OpenAiErrors.outOfCredit(response.body())) {
+                    creditBreaker.recordOutOfCredit(apiKey);
+                    creditSettled = true;
+                    throw new AiQuotaExhaustedException(OpenAiErrors.describe(status, response.body())
+                            + " Further OpenAI calls are paused for " + OpenAiCreditBreaker.COOL_DOWN.toMinutes()
+                            + " minutes.");
                 }
                 if (attempt >= OpenAiErrors.MAX_ATTEMPTS || !OpenAiErrors.retryable(status, response.body())) {
                     throw new AiRecommendationException(OpenAiErrors.describe(status, response.body()));
@@ -77,6 +96,10 @@ public class OpenAiRecommendationProvider implements AiRecommendationProvider {
             throw new AiRecommendationException("OpenAI request interrupted while waiting to retry.", ex);
         } catch (Exception ex) {
             throw new AiRecommendationException("OpenAI request failed: " + ex.getMessage(), ex);
+        } finally {
+            if (!creditSettled) {
+                creditBreaker.recordInconclusive(apiKey);
+            }
         }
     }
 
@@ -84,6 +107,12 @@ public class OpenAiRecommendationProvider implements AiRecommendationProvider {
     public AiProviderHealthStatus healthCheck() {
         if (settings.openAiApiKey().isBlank()) {
             return new AiProviderHealthStatus(getProviderType(), false, "OpenAI: Missing API Key", "");
+        }
+        java.util.Optional<String> pausedUntil = creditBreaker.pausedUntilText(settings.openAiApiKey());
+        if (pausedUntil.isPresent()) {
+            return new AiProviderHealthStatus(getProviderType(), false,
+                    "OpenAI: Out of Credit (paused until " + pausedUntil.get() + ")",
+                    "insufficient_quota");
         }
         try {
             String encodedModel = URLEncoder.encode(settings.openAiModel(), StandardCharsets.UTF_8);

@@ -1085,6 +1085,15 @@ public class TradingFrame extends JFrame {
       }
 
       @Override
+      public java.util.Map<String, com.neuralarc.analytics.HoldConviction.Assessment> assessHoldConviction(
+          List<String> symbols) {
+        LossHarvestAnalysis.BarSource source = connectionOk && !runtimeApiKey.isBlank()
+            ? new HttpAlpacaMarketDataApi(runtimeApiKey, runtimeApiSecret)::getDailyBars
+            : null;
+        return LossHarvestAnalysis.run(TradingFrame.this, symbols, source);
+      }
+
+      @Override
       public Optional<LossHarvestSelection> chooseLossHarvest(LossHarvestPlanner.Plan plan) {
         return LossHarvestDialog.show(TradingFrame.this, plan, "All Stocks · " + selectedModeLabel());
       }

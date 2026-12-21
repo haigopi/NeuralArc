@@ -33,16 +33,19 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 /**
  * The year-end loss-harvest prompt: what gains this year has banked, which losing positions would
- * offset them (never by more than the gains), and one button that sells exactly the ticked ones.
+ * offset them (never by more than the gains), why each was chosen or kept, and one button that sells
+ * exactly the ticked ones.
  */
 final class LossHarvestDialog {
     static final String TITLE = "Year-End Loss Harvesting";
     private static final Color MUTED = new Color(120, 124, 135);
     private static final Color LOSS = ThemeColors.color("NeuralArc.pnlNegative", new Color(240, 113, 120));
+    private static final Color GAIN = ThemeColors.color("NeuralArc.pnlPositive", new Color(86, 196, 128));
     private static final Font UI_FONT = FontLoader.ui(Font.PLAIN, 11f);
     private static final Font UI_BOLD_FONT = FontLoader.ui(Font.BOLD, 11f);
     private static final Font TITLE_FONT = FontLoader.ui(Font.BOLD, 14f);
@@ -56,13 +59,15 @@ final class LossHarvestDialog {
     private final JRadioButton marketOrder = new JRadioButton("Immediate – market sell now");
     private final JLabel summary = new JLabel();
     private final JLabel orderSummary = label("", UI_FONT, MUTED);
+    private final JLabel why = new JLabel();
+    private JTable table;
     private final JButton proceedButton = new JButton();
     private final JPanel root;
     private boolean confirmed;
 
     LossHarvestDialog(LossHarvestPlanner.Plan plan, String scopeLabel) {
         this.plan = plan;
-        this.model = new LossHarvestTableModel(plan.sales());
+        this.model = new LossHarvestTableModel(plan.decisions());
         ButtonGroup orderType = new ButtonGroup();
         orderType.add(limitOrder);
         orderType.add(marketOrder);
@@ -83,6 +88,7 @@ final class LossHarvestDialog {
         marketOrder.addActionListener(e -> refresh());
         model.setOnChange(this::refresh);
         refresh();
+        showWhy(0);
     }
 
     static Optional<LossHarvestSelection> show(Component parent, LossHarvestPlanner.Plan plan, String scopeLabel) {
@@ -132,6 +138,14 @@ final class LossHarvestDialog {
         marketOrder.doClick();
     }
 
+    String whyText() {
+        return why.getText();
+    }
+
+    void selectRow(int row) {
+        table.getSelectionModel().setSelectionInterval(row, row);
+    }
+
     private JComponent header(String scopeLabel) {
         JPanel panel = new JPanel(new BorderLayout(0, 4));
         panel.setOpaque(false);
@@ -139,8 +153,8 @@ final class LossHarvestDialog {
         summary.setFont(UI_FONT);
         panel.add(summary, BorderLayout.CENTER);
         panel.add(description("Selling a loser realizes its loss, which offsets this year's realized gains and lowers the tax on them. "
-                + "Only losses up to those gains are listed, so nothing is sold beyond what helps"
-                + (scopeLabel == null || scopeLabel.isBlank() ? "" : " · " + scopeLabel) + ".", PROSE_WIDTH),
+                + plan.rationale()
+                + (scopeLabel == null || scopeLabel.isBlank() ? "" : " · " + scopeLabel), PROSE_WIDTH),
                 BorderLayout.SOUTH);
         return panel;
     }
@@ -154,7 +168,7 @@ final class LossHarvestDialog {
         links.add(smallButton("Clear", model::clearSelection));
         section.add(links, BorderLayout.NORTH);
 
-        JTable table = new JTable(model);
+        table = new JTable(model);
         table.setFont(UI_FONT);
         table.getTableHeader().setFont(UI_BOLD_FONT);
         table.setRowHeight(22);
@@ -171,15 +185,32 @@ final class LossHarvestDialog {
                 continue;
             }
             column.setCellRenderer(renderer);
-            column.setPreferredWidth("Loss".equals(model.getColumnName(i)) ? 150 : 84);
+            String name = model.getColumnName(i);
+            column.setPreferredWidth("Loss".equals(name) ? 140 : LossHarvestTableModel.CONVICTION.equals(name) ? 96 : 76);
+        }
+        table.getSelectionModel().addListSelectionListener(event -> {
+            if (!event.getValueIsAdjusting()) {
+                showWhy(table.getSelectedRow());
+            }
+        });
+        if (model.getRowCount() > 0) {
+            table.setRowSelectionInterval(0, 0);
         }
         JScrollPane scroll = new JScrollPane(table);
         scroll.setColumnHeaderView(table.getTableHeader());
         scroll.setPreferredSize(new Dimension(0, table.getRowHeight() * VISIBLE_ROWS + 26));
         section.add(scroll, BorderLayout.CENTER);
-        section.add(description("Biggest losses first. Untick any position you want to keep. A loser that would push the total past "
-                + "your gains is left out. If you buy the same stock back within 30 days, the IRS wash-sale rule disallows the loss, "
-                + "so keep strategies on these symbols from re-entering until then.", PROSE_WIDTH), BorderLayout.SOUTH);
+        JPanel below = new JPanel(new BorderLayout(0, 6));
+        below.setOpaque(false);
+        why.setFont(UI_FONT);
+        why.setVerticalAlignment(SwingConstants.TOP);
+        below.add(why, BorderLayout.NORTH);
+        below.add(description("Weakest outlook first: losers with low conviction are sold before stronger ones, and high-conviction "
+                + "losers are kept unticked. Tick or untick any row to overrule. Select a row to see why. A loser that would push the "
+                + "total past your gains is left out. If you buy the same stock back within 30 days, the IRS wash-sale rule disallows "
+                + "the loss, so keep strategies on these symbols from re-entering until then. Conviction is read from price history "
+                + "only; it ranks your losers against each other and is not a forecast or tax advice.", PROSE_WIDTH), BorderLayout.SOUTH);
+        section.add(below, BorderLayout.SOUTH);
         return section;
     }
 
@@ -229,14 +260,36 @@ final class LossHarvestDialog {
                 + "</b> of losses · gains left to be taxed: <b>$"
                 + Monetary.round(plan.target().subtract(loss)).toPlainString() + "</b></body></html>");
         boolean market = marketOrder.isSelected();
+        String overTarget = loss.compareTo(plan.target()) > 0
+                ? "  ·  ticked losses exceed your gains: weakest first, only up to $" + plan.target().toPlainString() + " will be sold"
+                : "";
         orderSummary.setText(selected == 0
                 ? "Tick at least one position to continue."
                 : selected + (market ? " market sell" : " limit sell") + (selected == 1 ? "" : "s")
-                        + "  ·  est. proceeds $" + model.selectedProceeds().toPlainString());
+                        + "  ·  est. proceeds $" + model.selectedProceeds().toPlainString() + overTarget);
         proceedButton.setEnabled(selected > 0);
         proceedButton.setText(selected == 0
                 ? "Harvest Losses"
                 : "Harvest $" + loss.toPlainString() + " · Sell " + selected + " Position" + (selected == 1 ? "" : "s"));
+    }
+
+    private void showWhy(int row) {
+        if (row < 0 || row >= model.getRowCount()) {
+            why.setText(model.getRowCount() == 0 ? "" : "<html><i>Select a row to see why it is sold or kept.</i></html>");
+            return;
+        }
+        LossHarvestPlanner.Decision decision = model.decisionAt(row);
+        StringBuilder html = new StringBuilder("<html><body style='width:").append(PROSE_WIDTH).append("px'><b>")
+                .append(escape(decision.candidate().symbol())).append(" · ").append(escape(decision.conviction().label()))
+                .append(" conviction</b><br>").append(escape(decision.reason()));
+        if (decision.conviction().factors().size() > 1) {
+            html.append("<br><span style='color:#8a8f99'>Signals: ");
+            List<String> signals = decision.conviction().factors().stream()
+                    .map(factor -> (factor.points() > 0 ? "+" : "") + factor.points() + " " + factor.reason())
+                    .toList();
+            html.append(escape(String.join(" · ", signals))).append("</span>");
+        }
+        why.setText(html.append("</body></html>").toString());
     }
 
     private static JPanel section(String title) {
@@ -280,7 +333,7 @@ final class LossHarvestDialog {
         return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
-    /** Colours the loss column and right-aligns the numbers. */
+    /** Colours the loss and conviction columns and right-aligns the numbers. */
     private static final class LossRenderer extends DefaultTableCellRenderer {
         private final LossHarvestTableModel model;
 
@@ -293,11 +346,26 @@ final class LossHarvestDialog {
                 JTable table, Object value, boolean selected, boolean focused, int row, int column) {
             super.getTableCellRendererComponent(table, value, selected, focused, row, column);
             String name = model.getColumnName(table.convertColumnIndexToModel(column));
-            setHorizontalAlignment("Symbol".equals(name) ? SwingConstants.LEFT : SwingConstants.RIGHT);
+            boolean text = "Symbol".equals(name) || LossHarvestTableModel.CONVICTION.equals(name) || LossHarvestTableModel.PLAN.equals(name);
+            setHorizontalAlignment(text ? SwingConstants.LEFT : SwingConstants.RIGHT);
             if (!selected) {
-                setForeground("Loss".equals(name) ? LOSS : table.getForeground());
+                setForeground(colourFor(name, table.convertRowIndexToModel(row), table));
             }
             return this;
+        }
+
+        private Color colourFor(String column, int modelRow, JTable table) {
+            if ("Loss".equals(column)) {
+                return LOSS;
+            }
+            if (LossHarvestTableModel.CONVICTION.equals(column) || LossHarvestTableModel.PLAN.equals(column)) {
+                return switch (model.decisionAt(modelRow).conviction().level()) {
+                    case LOW -> LOSS;
+                    case HIGH -> GAIN;
+                    default -> table.getForeground();
+                };
+            }
+            return table.getForeground();
         }
     }
 }

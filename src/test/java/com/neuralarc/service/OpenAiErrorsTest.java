@@ -39,4 +39,13 @@ class OpenAiErrorsTest {
         assertEquals(4_000L, OpenAiErrors.delayMillis(2, Optional.empty()));
         assertEquals(20_000L, OpenAiErrors.delayMillis(1, Optional.of("600")), "never stall a scan for minutes");
     }
+
+    @Test
+    void outOfCreditCoversQuotaAndTheBillingHardLimitOnly() {
+        assertTrue(OpenAiErrors.outOfCredit(QUOTA));
+        assertTrue(OpenAiErrors.outOfCredit("{\"error\":{\"code\":\"billing_hard_limit_reached\"}}"));
+        assertFalse(OpenAiErrors.outOfCredit("{\"error\":{\"code\":\"rate_limit_exceeded\"}}"));
+        assertFalse(OpenAiErrors.outOfCredit(""));
+        assertFalse(OpenAiErrors.retryable(400, "{\"error\":{\"code\":\"billing_hard_limit_reached\"}}"));
+    }
 }

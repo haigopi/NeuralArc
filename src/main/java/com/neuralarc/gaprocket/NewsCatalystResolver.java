@@ -4,6 +4,7 @@ import com.neuralarc.model.AiRecommendationRequest;
 import com.neuralarc.model.AiRecommendationResponse;
 import com.neuralarc.model.AiSourceAnalyzed;
 import com.neuralarc.model.NewsArticle;
+import com.neuralarc.service.AiQuotaExhaustedException;
 import com.neuralarc.service.AiRecommendationException;
 import com.neuralarc.service.AiRecommendationProvider;
 import com.neuralarc.service.AlpacaNewsClient;
@@ -42,7 +43,8 @@ public final class NewsCatalystResolver {
     private final AlpacaNewsClient newsClient;
     private final Clock clock;
     private final Consumer<String> log;
-    // Set once OpenAI reports the account out of credit; every later call in this scan would fail too.
+    // Set once the AI account is out of credit (or the credit breaker is open); every later call in this
+    // scan would fail too, so the rest of the scan skips AI analysis.
     private volatile boolean quotaExhausted;
 
     public NewsCatalystResolver(AiRecommendationProvider provider, Clock clock, Consumer<String> log) {
@@ -85,15 +87,15 @@ public final class NewsCatalystResolver {
                 return candidate;
             }
             return withCatalyst(candidate, type.get(), buildSummary(response));
+        } catch (AiQuotaExhaustedException ex) {
+            String message = ex.getMessage() == null ? "" : ex.getMessage();
+            if (!quotaExhausted) {
+                quotaExhausted = true;
+                log.accept("[Gap Rocket] AI news analysis stopped for this scan: " + message);
+            }
+            return candidate;
         } catch (AiRecommendationException ex) {
             String message = ex.getMessage() == null ? "" : ex.getMessage();
-            if (message.contains("insufficient_quota")) {
-                if (!quotaExhausted) {
-                    quotaExhausted = true;
-                    log.accept("[Gap Rocket] AI news analysis stopped for this scan: " + message);
-                }
-                return candidate;
-            }
             log.accept("[Gap Rocket] News analysis unavailable for " + candidate.symbol() + ": " + message);
             return candidate;
         }

@@ -20,7 +20,7 @@ class LossHarvestFaqTest {
                 entries.add(entry[0] + "\n" + entry[1]);
             }
         }
-        assertEquals(2, entries.size());
+        assertEquals(3, entries.size());
         return String.join("\n\n", entries);
     }
 
@@ -44,5 +44,14 @@ class LossHarvestFaqTest {
 
         assertTrue(text.contains("Ctrl+Alt+H"));
         assertTrue(text.contains(RiskDashboardDialog.HARVEST_BUTTON_TEXT));
+    }
+
+    @Test
+    void quotesTheRealConvictionThresholds() throws Exception {
+        String text = faqText();
+
+        assertTrue(text.contains(com.neuralarc.analytics.HoldConviction.HIGH_AT + " or more is high conviction"));
+        assertTrue(text.contains(com.neuralarc.analytics.HoldConviction.LOW_AT + " or less is low conviction"));
+        assertTrue(text.contains("weakest conviction first"));
     }
 }

@@ -7,6 +7,7 @@ import com.neuralarc.model.AiRecommendationValue;
 import com.neuralarc.model.AiProviderHealthStatus;
 import com.neuralarc.model.AiSourceAnalyzed;
 import com.neuralarc.model.NewsArticle;
+import com.neuralarc.service.AiQuotaExhaustedException;
 import com.neuralarc.service.AiRecommendationException;
 import com.neuralarc.service.AiRecommendationProvider;
 import com.neuralarc.service.AlpacaNewsClient;
@@ -252,7 +253,7 @@ class NewsCatalystResolverTest {
             @Override
             public AiRecommendationResponse analyzeStock(AiRecommendationRequest request) throws AiRecommendationException {
                 calls[0]++;
-                throw new AiRecommendationException("OpenAI request failed with HTTP 429 (insufficient_quota: no credit)");
+                throw new AiQuotaExhaustedException("OpenAI request failed with HTTP 429 (insufficient_quota: no credit)");
             }
 
             @Override

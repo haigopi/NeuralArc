@@ -101,21 +101,40 @@ public class HelpDialog extends JDialog {
             "These are NeuralArc's automatic order decisions, shown for your review; they are not a recommendation to buy or sell."
         },
         {
+            "AI Provider - What happens when my OpenAI account runs out of credit?",
+            "When OpenAI answers that the account has no credit left (insufficient_quota, or the billing hard limit), NeuralArc pauses all OpenAI calls for 30 minutes instead of sending one failing request per symbol on every scan.\n\n" +
+            "- While paused, AI recommendations and Gap Rocket news analysis are skipped, and Settings, AI Provider shows OpenAI: Out of Credit with the time it will check again.\n" +
+            "- After 30 minutes one call is let through as a check. If the account can pay, calls resume; if not, the pause starts again.\n" +
+            "- After adding billing at platform.openai.com, click Test OpenAI Connection in Settings to resume at once.\n" +
+            "- Entering a different API key is not affected by the old key's pause.\n\n" +
+            "Trading itself never depends on AI: strategies keep running while OpenAI is paused."
+        },
+        {
             "Loss Harvesting - What is year-end loss harvesting and when does it appear?",
             "Selling a losing position realizes its loss, and realized losses offset realized gains, which lowers the tax owed on those gains. NeuralArc offers this in the last week of December (the 25th to the 31st).\n\n" +
             "- In the Live view, the first time you move the mouse on each of those days, a prompt opens by itself. If you dismiss it with Not Now it stays away until the next day. Nothing is ever sold without you clicking the button.\n" +
             "- You can open it yourself at any time of year, in Paper or Live: press Ctrl+Alt+H, click Harvest Losses at the bottom of Risk Analysis, use Portfolio Actions, Year-End Tax, Harvest Tax Losses, or type \"harvest\" in the command palette.\n" +
-            "- The prompt lists your losing positions, biggest loss first, each ticked. Untick any you want to keep, choose a limit or market sell, and click the Harvest button to send one sell per ticked position.\n" +
+            "- Before it opens, NeuralArc reads about a year of price history for each losing stock and scores how worth holding it is (see Which losers does it sell?). This takes a few seconds per stock; Skip Analysis ranks the rest by loss size.\n" +
+            "- The prompt lists your losing positions with their conviction and plan. The ones to sell start ticked; high-conviction ones start unticked. Select a row to see why. Tick or untick any row, choose a limit or market sell, and click the Harvest button to send one sell per ticked position.\n" +
             "- The prompt needs a realized gain to offset. If this year's net realized P&L is zero or negative, nothing is offered."
         },
         {
             "Loss Harvesting - How does it avoid harvesting too much?",
             "The target is your net realized gain so far this year, which already has any losses you took earlier subtracted. The plan never sells losers whose combined loss is above it, because losses past the gains would not lower the tax any further and would only close positions for nothing.\n\n" +
-            "- Losers are taken biggest first. One too big for what is left is skipped and smaller ones are still considered, so the total gets close to the target without crossing it.\n" +
+            "- Losers are taken weakest conviction first. One too big for what is left is skipped and later ones are still considered, so the total gets close to the target without crossing it.\n" +
             "- Losses under $25 are ignored: they are not worth a sell order.\n" +
             "- When you click the button the plan is checked again against current prices and fills. A position that has since recovered, been sold, or would push the total past your gains is left out, and the log says how many were.\n" +
             "- Only positions with shares and no sell already working are listed.\n\n" +
             "Wash-sale rule: if you buy the same stock back within 30 days of selling it at a loss (the IRS counts 30 days before and after), the loss is disallowed for now. Strategies that re-enter a symbol can trigger this, so keep them off these symbols for the period. NeuralArc does not check this for you, and this is not tax advice; ask a tax professional."
+        },
+        {
+            "Loss Harvesting - Which losers does it sell, and which does it keep?",
+            "It sells the losers least worth holding and keeps the strong ones, so a solid company that is only down from where you bought it is not sold just to book a tax loss a weaker stock can provide.\n\n" +
+            "- Each losing stock gets a conviction score from 0 to 100, starting at 50, from its daily prices over the last year: whether it is above its 200-day average and that average is rising, the 50-day against the 200-day, its 6- and 12-month returns, how far below its 1-year high it is, RSI and MACD momentum, how volatile it is, and whether volume shows buyers accumulating or sellers distributing.\n" +
+            "- 65 or more is high conviction: kept. 40 or less is low conviction. The rest are sold lowest score first, until this year's gains are covered.\n" +
+            "- Every row says why, and lists each signal with the points it added or took away. The same reasons are written to the log for the positions sold.\n" +
+            "- A stock without enough history, or when market data is not connected, is ranked by the size of its loss.\n\n" +
+            "The score ranks your losers against each other from price history alone. It is not a forecast, a recommendation to buy or hold, or tax advice."
         },
         {
             "Strategies - What happens after a sell?",

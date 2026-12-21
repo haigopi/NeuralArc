@@ -123,6 +123,16 @@ final class PortfolioActionsController {
             return BigDecimal.ZERO;
         }
 
+        /**
+         * Scores how much each losing symbol is worth holding, from its price history. Slow (one market
+         * data request per symbol), so implementations show progress while it runs; the operator waits.
+         * Symbols missing from the result are ranked as neutral.
+         */
+        default java.util.Map<String, com.neuralarc.analytics.HoldConviction.Assessment> assessHoldConviction(
+                List<String> symbols) {
+            return java.util.Map.of();
+        }
+
         /** Reviews the losers a harvest would sell; empty when the operator declines. */
         default Optional<LossHarvestSelection> chooseLossHarvest(LossHarvestPlanner.Plan plan) {
             return Optional.empty();
@@ -1365,18 +1375,27 @@ final class PortfolioActionsController {
     boolean handleLossHarvest(boolean automatic) {
         SellReport report = SellReport.named("Year-End Loss Harvesting");
         BigDecimal gains = gateway.realizedGainsYearToDate();
-        LossHarvestPlanner.Plan plan = LossHarvestPlanner.plan(gains, lossHarvestCandidates(gateway.currentStrategies()));
-        if (plan.isEmpty()) {
+        List<ThresholdSellCandidates.Candidate> candidates = lossHarvestCandidates(gateway.currentStrategies());
+        // Cheap check first: whether any loser fits inside the gains does not depend on conviction, so
+        // there is no point analysing price history when nothing could be sold anyway.
+        LossHarvestPlanner.Plan quick = LossHarvestPlanner.plan(gains, candidates);
+        if (quick.isEmpty()) {
             if (!automatic) {
-                String reason = plan.target().signum() <= 0
+                String reason = quick.target().signum() <= 0
                         ? "There are no net realized gains this year to offset, so there is nothing to harvest."
                         : "No open position has a loss that fits within this year's realized gains of $"
-                                + plan.target().toPlainString() + ".";
+                                + quick.target().toPlainString() + ".";
                 gateway.actionSkipped(report.menuLabel(), reason);
                 gateway.showMessage(reason, report.dialogTitle(), JOptionPane.INFORMATION_MESSAGE);
             }
             return false;
         }
+        // Then think before recommending: score every loser and sell the weakest first, keeping the
+        // high-conviction ones. The plan is shown even if it keeps everything, so the operator sees why.
+        java.util.Map<String, com.neuralarc.analytics.HoldConviction.Assessment> convictions =
+                gateway.assessHoldConviction(LossHarvestPlanner.losingSymbols(candidates));
+        LossHarvestPlanner.Plan plan = LossHarvestPlanner.plan(gains, candidates, convictions);
+        gateway.log(report.logPrefix() + " " + plan.rationale());
         Optional<LossHarvestSelection> selection = gateway.chooseLossHarvest(plan);
         if (selection.isEmpty()) {
             gateway.actionCanceled(report.menuLabel());
@@ -1387,7 +1406,7 @@ final class PortfolioActionsController {
         // no longer fits inside the gains is dropped instead of over-harvesting.
         List<ManagedStrategy> scope = gateway.currentStrategies();
         LossHarvestPlanner.Plan confirmed = LossHarvestPlanner.replanChosen(
-                gateway.realizedGainsYearToDate(), lossHarvestCandidates(scope), chosen.strategyIds());
+                gateway.realizedGainsYearToDate(), lossHarvestCandidates(scope), chosen.strategyIds(), convictions);
         java.util.Set<String> confirmedIds = new java.util.HashSet<>();
         confirmed.sales().forEach(sale -> confirmedIds.add(sale.strategyId()));
         List<ManagedStrategy> targets = new LossHarvestSelection(chosen.submissionType(), confirmedIds)
@@ -1405,6 +1424,12 @@ final class PortfolioActionsController {
         gateway.log(report.logPrefix() + " selling " + targets.size() + " losing position(s) to realize $"
                 + confirmed.harvested().toPlainString() + " against $" + confirmed.target().toPlainString()
                 + " of realized gains (" + chosen.submissionType() + ").");
+        java.util.Set<String> sellingIds = new java.util.HashSet<>();
+        targets.forEach(target -> sellingIds.add(target.strategy.id()));
+        confirmed.decisions().stream()
+                .filter(decision -> sellingIds.contains(decision.candidate().strategyId()))
+                .forEach(decision -> gateway.log(report.logPrefix() + " " + decision.candidate().symbol() + ": "
+                        + decision.reason()));
         runSellAction(report, targets, () -> sellTargets(targets, chosen.submissionType()));
         return true;
     }

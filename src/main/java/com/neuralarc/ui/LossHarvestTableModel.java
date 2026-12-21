@@ -8,17 +8,33 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Rows of the loss-harvest prompt: the planned losers, each with a checkbox, all ticked to start. */
+/**
+ * Rows of the loss-harvest prompt: every loser the plan considered, each with a checkbox. The ones the
+ * plan sells start ticked; the high-conviction ones it keeps, and the ones past the gains, start
+ * unticked so the operator can still overrule the recommendation.
+ */
 final class LossHarvestTableModel extends AbstractTableModel {
     static final int INCLUDE = 0;
-    private static final List<String> COLUMNS = List.of("", "Symbol", "Shares", "Avg Entry", "Last", "Loss", "Proceeds");
+    static final String CONVICTION = "Conviction";
+    static final String PLAN = "Plan";
+    private static final List<String> COLUMNS =
+            List.of("", "Symbol", CONVICTION, PLAN, "Shares", "Avg Entry", "Last", "Loss", "Proceeds");
 
+    private final List<LossHarvestPlanner.Decision> decisions;
     private final List<ThresholdSellCandidates.Candidate> rows;
     private final Set<String> excluded = new LinkedHashSet<>();
     private Runnable onChange = () -> { };
 
-    LossHarvestTableModel(List<ThresholdSellCandidates.Candidate> rows) {
-        this.rows = rows == null ? List.of() : List.copyOf(rows);
+    LossHarvestTableModel(List<LossHarvestPlanner.Decision> decisions) {
+        this.decisions = decisions == null ? List.of() : List.copyOf(decisions);
+        this.rows = this.decisions.stream().map(LossHarvestPlanner.Decision::candidate).toList();
+        this.decisions.stream()
+                .filter(decision -> decision.action() != LossHarvestPlanner.Action.SELL)
+                .forEach(decision -> excluded.add(decision.candidate().strategyId()));
+    }
+
+    LossHarvestPlanner.Decision decisionAt(int row) {
+        return decisions.get(row);
     }
 
     void setOnChange(Runnable onChange) {
@@ -116,6 +132,8 @@ final class LossHarvestTableModel extends AbstractTableModel {
         return switch (COLUMNS.get(column)) {
             case "" -> isTicked(row);
             case "Symbol" -> row.symbol();
+            case CONVICTION -> decisions.get(rowIndex).conviction().label();
+            case PLAN -> decisions.get(rowIndex).action().label();
             case "Shares" -> String.valueOf(row.shares());
             case "Avg Entry" -> "$" + row.averageCost().toPlainString();
             case "Last" -> "$" + row.lastPrice().toPlainString();

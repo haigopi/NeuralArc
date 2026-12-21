@@ -14,6 +14,9 @@ import java.util.Optional;
  */
 final class OpenAiErrors {
     static final String INSUFFICIENT_QUOTA = "insufficient_quota";
+    /** Codes meaning the account cannot pay for the call: retrying will not help until billing changes. */
+    private static final java.util.Set<String> OUT_OF_CREDIT_CODES =
+            java.util.Set.of(INSUFFICIENT_QUOTA, "billing_hard_limit_reached");
     /** Total attempts for one request, the first included. */
     static final int MAX_ATTEMPTS = 3;
     private static final long FIRST_DELAY_MILLIS = 2_000L;
@@ -36,12 +39,17 @@ final class OpenAiErrors {
         return code.isBlank() ? Optional.empty() : Optional.of(code);
     }
 
+    /** True when the account has no credit (or hit its billing limit), whatever the HTTP status. */
+    static boolean outOfCredit(String body) {
+        return code(body).map(OUT_OF_CREDIT_CODES::contains).orElse(false);
+    }
+
     /** A rate limit or a server-side failure clears on its own; quota, auth and bad requests do not. */
     static boolean retryable(int status, String body) {
-        if (status == 429) {
-            return !code(body).map(INSUFFICIENT_QUOTA::equals).orElse(false);
+        if (outOfCredit(body)) {
+            return false;
         }
-        return status >= 500;
+        return status == 429 || status >= 500;
     }
 
     /** "OpenAI request failed with HTTP 429 (insufficient_quota: You exceeded your current quota...)". */
@@ -59,7 +67,7 @@ final class OpenAiErrors {
             }
             text.append(')');
         }
-        if (code.map(INSUFFICIENT_QUOTA::equals).orElse(false)) {
+        if (outOfCredit(body)) {
             text.append(". The OpenAI account has no remaining credit; add billing or switch AI provider in Settings.");
         }
         return text.toString();

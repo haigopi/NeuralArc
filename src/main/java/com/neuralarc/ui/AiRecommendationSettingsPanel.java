@@ -5,6 +5,7 @@ import com.neuralarc.model.AiProviderType;
 import com.neuralarc.model.AiRecommendationSettings;
 import com.neuralarc.service.AiRecommendationProvider;
 import com.neuralarc.service.AiRecommendationProviderFactory;
+import com.neuralarc.service.OpenAiCreditBreaker;
 import com.neuralarc.util.FontLoader;
 import com.neuralarc.util.ThemeColors;
 
@@ -158,6 +159,13 @@ public class AiRecommendationSettingsPanel extends JPanel {
             markStatus(false, "OpenAI: Missing API Key");
             return;
         }
+        // Testing OpenAI is the operator saying "try again now" (for example after adding credit), so it
+        // clears a credit pause; the next real call then tells whether the account can pay.
+        boolean clearedCreditPause = providerType == AiProviderType.OPENAI
+                && OpenAiCreditBreaker.shared().pausedUntil(settings.openAiApiKey()).isPresent();
+        if (providerType == AiProviderType.OPENAI) {
+            OpenAiCreditBreaker.shared().reset();
+        }
         setTestButtonsEnabled(false);
         statusLabel.setText(providerType == AiProviderType.OPENAI ? "OpenAI: Checking..." : "Jetson: Checking...");
         statusLabel.setForeground(TEXT_MUTED);
@@ -183,7 +191,8 @@ public class AiRecommendationSettingsPanel extends JPanel {
             protected void done() {
                 try {
                     AiProviderHealthStatus status = get();
-                    markStatus(status.healthy(), status.statusText());
+                    markStatus(status.healthy(), status.statusText()
+                            + (clearedCreditPause && status.healthy() ? " · credit pause cleared" : ""));
                 } catch (Exception ex) {
                     markStatus(false, providerType == AiProviderType.OPENAI ? "OpenAI: Check Failed" : "Jetson: Unreachable");
                 } finally {
@@ -226,7 +235,12 @@ public class AiRecommendationSettingsPanel extends JPanel {
 
     private String statusTextFor(AiRecommendationSettings settings) {
         if (settings.providerType() == AiProviderType.OPENAI) {
-            return settings.openAiApiKey().isBlank() ? "OpenAI: Missing API Key" : "OpenAI: Configured";
+            if (settings.openAiApiKey().isBlank()) {
+                return "OpenAI: Missing API Key";
+            }
+            return OpenAiCreditBreaker.shared().pausedUntilText(settings.openAiApiKey())
+                    .map(until -> "OpenAI: Out of Credit (paused until " + until + ")")
+                    .orElse("OpenAI: Configured");
         }
         return settings.jetsonHost().isBlank() ? "Jetson: Unreachable" : "Jetson: Not Tested";
     }
