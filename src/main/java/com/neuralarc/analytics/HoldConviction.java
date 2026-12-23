@@ -3,9 +3,12 @@ package com.neuralarc.analytics;
 import com.neuralarc.model.MarketBar;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * How much conviction a losing holding deserves: is it a strong business in a temporary dip worth
@@ -66,8 +69,44 @@ public final class HoldConviction {
         }
     }
 
-    /** One signal: points added to (or taken from) the neutral 50, and why. */
-    public record Factor(int points, String reason) {
+    /**
+     * Families of signals, so a strategy can judge a stock only on what matters over its holding
+     * period. A dip buyer, for example, leaves out {@link #TIMING}: short-term weakness is the dip it
+     * is buying, not a reason against it.
+     */
+    public enum Group {
+        /** 200-day trend and its slope, 12-month return, distance below the 1-year high. */
+        LONG_TERM(38),
+        /** 50-day against 200-day average, 6-month return. */
+        MEDIUM_TERM(18),
+        /** RSI, MACD, accumulation/distribution. */
+        TIMING(14),
+        /** Volatility. */
+        RISK(8);
+
+        private final int maxPoints;
+
+        Group(int maxPoints) {
+            this.maxPoints = maxPoints;
+        }
+
+        /** The most points this group's signals can add or take away together. */
+        public int maxPoints() {
+            return maxPoints;
+        }
+    }
+
+    /** Every group: what loss harvesting uses. */
+    public static final Set<Group> ALL_GROUPS = Collections.unmodifiableSet(EnumSet.allOf(Group.class));
+
+    /**
+     * One signal: points added to (or taken from) the neutral 50, why, and which group it belongs to
+     * ({@code null} for a reason that is not a signal, such as missing history).
+     */
+    public record Factor(Group group, int points, String reason) {
+        public Factor(int points, String reason) {
+            this(null, points, reason);
+        }
     }
 
     /**
@@ -99,7 +138,18 @@ public final class HoldConviction {
         }
     }
 
+    /** Judges a stock on every signal group. */
     public static Assessment assess(String symbol, List<MarketBar> dailyBars) {
+        return assess(symbol, dailyBars, ALL_GROUPS);
+    }
+
+    /**
+     * Judges a stock on the chosen signal groups only. The points from those groups are stretched so
+     * their full range spans the same 0..100 as a judgement on every group: a score from a subset is
+     * read on the same scale, and the same {@link #HIGH_AT} and {@link #LOW_AT} thresholds apply.
+     */
+    public static Assessment assess(String symbol, List<MarketBar> dailyBars, Set<Group> groups) {
+        Set<Group> chosen = groups == null || groups.isEmpty() ? ALL_GROUPS : groups;
         List<MarketBar> bars = dailyBars == null ? List.of() : dailyBars.stream()
                 .filter(bar -> bar != null && bar.close().signum() > 0)
                 .sorted(Comparator.comparing(MarketBar::timestamp, Comparator.nullsFirst(String::compareTo)))
@@ -131,8 +181,13 @@ public final class HoldConviction {
         volatility(close, factors);
         flow(high, low, close, volume, factors);
 
+        factors.removeIf(factor -> factor.group() != null && !chosen.contains(factor.group()));
         factors.sort(Comparator.comparingInt((Factor factor) -> Math.abs(factor.points())).reversed());
-        int score = Math.max(0, Math.min(100, 50 + factors.stream().mapToInt(Factor::points).sum()));
+        int chosenMax = chosen.stream().mapToInt(Group::maxPoints).sum();
+        int fullMax = ALL_GROUPS.stream().mapToInt(Group::maxPoints).sum();
+        double stretch = chosenMax == 0 ? 1.0 : (double) fullMax / chosenMax;
+        int raw = factors.stream().mapToInt(Factor::points).sum();
+        int score = Math.max(0, Math.min(100, (int) Math.round(50 + raw * stretch)));
         Level level = score >= HIGH_AT ? Level.HIGH : score <= LOW_AT ? Level.LOW : Level.MEDIUM;
         return new Assessment(symbol, score, level, factors, n);
     }
@@ -145,26 +200,26 @@ public final class HoldConviction {
             double sma200 = average(close, n - 200, n);
             double gap = price / sma200 - 1;
             factors.add(gap >= 0
-                    ? new Factor(12, percent(gap) + " above its 200-day average: the long-term trend is up")
-                    : new Factor(-12, percent(-gap) + " below its 200-day average: the long-term trend is down"));
+                    ? new Factor(Group.LONG_TERM, 12, percent(gap) + " above its 200-day average: the long-term trend is up")
+                    : new Factor(Group.LONG_TERM, -12, percent(-gap) + " below its 200-day average: the long-term trend is down"));
             if (n >= 200 + SLOPE_WINDOW) {
                 double earlier = average(close, n - 200 - SLOPE_WINDOW, n - SLOPE_WINDOW);
                 double slope = sma200 / earlier - 1;
                 if (slope > 0.01) {
-                    factors.add(new Factor(8, "200-day average still rising (" + percent(slope) + " in a month)"));
+                    factors.add(new Factor(Group.LONG_TERM, 8, "200-day average still rising (" + percent(slope) + " in a month)"));
                 } else if (slope < -0.01) {
-                    factors.add(new Factor(-8, "200-day average falling (" + percent(-slope) + " in a month)"));
+                    factors.add(new Factor(Group.LONG_TERM, -8, "200-day average falling (" + percent(-slope) + " in a month)"));
                 }
             }
             factors.add(sma50 >= sma200
-                    ? new Factor(6, "50-day average above the 200-day, so the uptrend is intact")
-                    : new Factor(-6, "50-day average below the 200-day, so the trend has turned down"));
+                    ? new Factor(Group.MEDIUM_TERM, 6, "50-day average above the 200-day, so the uptrend is intact")
+                    : new Factor(Group.MEDIUM_TERM, -6, "50-day average below the 200-day, so the trend has turned down"));
             return gap >= 0;
         }
         double gap = price / sma50 - 1;
         factors.add(gap >= 0
-                ? new Factor(6, percent(gap) + " above its 50-day average")
-                : new Factor(-6, percent(-gap) + " below its 50-day average"));
+                ? new Factor(Group.MEDIUM_TERM, 6, percent(gap) + " above its 50-day average")
+                : new Factor(Group.MEDIUM_TERM, -6, percent(-gap) + " below its 50-day average"));
         return gap >= 0;
     }
 
@@ -174,14 +229,14 @@ public final class HoldConviction {
             double change = price / close[n - 1 - HALF_YEAR] - 1;
             int points = clamp((int) Math.round(change * 100 / 3), -12, 12);
             if (points != 0) {
-                factors.add(new Factor(points, (change >= 0 ? "Up " : "Down ") + percent(Math.abs(change)) + " over 6 months"));
+                factors.add(new Factor(Group.MEDIUM_TERM, points, (change >= 0 ? "Up " : "Down ") + percent(Math.abs(change)) + " over 6 months"));
             }
         }
         if (n > YEAR - 2) {
             double change = price / close[Math.max(0, n - YEAR)] - 1;
             int points = clamp((int) Math.round(change * 100 / 5), -8, 8);
             if (points != 0) {
-                factors.add(new Factor(points, (change >= 0 ? "Up " : "Down ") + percent(Math.abs(change)) + " over 1 year"));
+                factors.add(new Factor(Group.LONG_TERM, points, (change >= 0 ? "Up " : "Down ") + percent(Math.abs(change)) + " over 1 year"));
             }
         }
     }
@@ -194,11 +249,11 @@ public final class HoldConviction {
         }
         double fall = peak <= 0 ? 0 : 1 - price / peak;
         if (fall >= 0.35) {
-            factors.add(new Factor(-10, percent(fall) + " below its 1-year high: a deep, sustained decline"));
+            factors.add(new Factor(Group.LONG_TERM, -10, percent(fall) + " below its 1-year high: a deep, sustained decline"));
         } else if (fall >= 0.20 && Boolean.FALSE.equals(longTrendUp)) {
-            factors.add(new Factor(-5, percent(fall) + " below its 1-year high and still under its long-term average"));
+            factors.add(new Factor(Group.LONG_TERM, -5, percent(fall) + " below its 1-year high and still under its long-term average"));
         } else if (fall < 0.15 && Boolean.TRUE.equals(longTrendUp)) {
-            factors.add(new Factor(5, "Only " + percent(fall) + " off its 1-year high: a pullback inside an uptrend"));
+            factors.add(new Factor(Group.LONG_TERM, 5, "Only " + percent(fall) + " off its 1-year high: a pullback inside an uptrend"));
         }
     }
 
@@ -207,18 +262,18 @@ public final class HoldConviction {
         if (!Double.isNaN(rsi)) {
             String value = "RSI " + Math.round(rsi);
             if (rsi < 30 && Boolean.TRUE.equals(longTrendUp)) {
-                factors.add(new Factor(6, "Oversold (" + value + ") while the long-term trend is up, a dip that often recovers"));
+                factors.add(new Factor(Group.TIMING, 6, "Oversold (" + value + ") while the long-term trend is up, a dip that often recovers"));
             } else if (rsi <= 40 && Boolean.FALSE.equals(longTrendUp)) {
-                factors.add(new Factor(-3, "Weak momentum (" + value + ") with no long-term uptrend underneath"));
+                factors.add(new Factor(Group.TIMING, -3, "Weak momentum (" + value + ") with no long-term uptrend underneath"));
             } else if (rsi >= 55) {
-                factors.add(new Factor(3, "Positive momentum (" + value + ")"));
+                factors.add(new Factor(Group.TIMING, 3, "Positive momentum (" + value + ")"));
             }
         }
         double histogram = last(ChartIndicators.macd(close, 12, 26, 9).histogram());
         if (!Double.isNaN(histogram) && histogram != 0) {
             factors.add(histogram > 0
-                    ? new Factor(4, "MACD above its signal line: momentum turning up")
-                    : new Factor(-4, "MACD below its signal line: momentum still falling"));
+                    ? new Factor(Group.TIMING, 4, "MACD above its signal line: momentum turning up")
+                    : new Factor(Group.TIMING, -4, "MACD below its signal line: momentum still falling"));
         }
     }
 
@@ -241,11 +296,11 @@ public final class HoldConviction {
         double annual = Math.sqrt(Math.max(0, sumSquares / count - mean * mean)) * Math.sqrt(YEAR);
         String text = percent(annual) + " annualised volatility";
         if (annual > 0.60) {
-            factors.add(new Factor(-8, "Very volatile (" + text + "), harder to hold through a recovery"));
+            factors.add(new Factor(Group.RISK, -8, "Very volatile (" + text + "), harder to hold through a recovery"));
         } else if (annual > 0.40) {
-            factors.add(new Factor(-4, "Volatile (" + text + ")"));
+            factors.add(new Factor(Group.RISK, -4, "Volatile (" + text + ")"));
         } else if (annual < 0.25) {
-            factors.add(new Factor(4, "Steady (" + text + ")"));
+            factors.add(new Factor(Group.RISK, 4, "Steady (" + text + ")"));
         }
     }
 
@@ -266,11 +321,11 @@ public final class HoldConviction {
         double flow = (line[n - 1] - line[n - 1 - FLOW_WINDOW]) / totalVolume;
         boolean priceDown = close[n - 1] < close[n - 1 - FLOW_WINDOW];
         if (flow > 0.05 && priceDown) {
-            factors.add(new Factor(4, "Buyers accumulating over the last 50 sessions despite the lower price"));
+            factors.add(new Factor(Group.TIMING, 4, "Buyers accumulating over the last 50 sessions despite the lower price"));
         } else if (flow < -0.05 && priceDown) {
-            factors.add(new Factor(-4, "Selling pressure: shares distributed over the last 50 sessions"));
+            factors.add(new Factor(Group.TIMING, -4, "Selling pressure: shares distributed over the last 50 sessions"));
         } else if (flow > 0.05) {
-            factors.add(new Factor(2, "Buyers accumulating over the last 50 sessions"));
+            factors.add(new Factor(Group.TIMING, 2, "Buyers accumulating over the last 50 sessions"));
         }
     }
 

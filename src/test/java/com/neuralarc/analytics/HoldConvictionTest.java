@@ -85,4 +85,57 @@ class HoldConvictionTest {
         ordered.factors().forEach(factor -> assertFalse(factor.reason().isBlank()));
         assertTrue(ordered.label().contains(String.valueOf(ordered.score())));
     }
+
+    @Test
+    void judgingOnEveryGroupIsTheDefault() {
+        List<MarketBar> history = bars(i -> 100 - 0.1 * i);
+
+        HoldConviction.Assessment all = HoldConviction.assess("X", history, HoldConviction.ALL_GROUPS);
+
+        assertEquals(HoldConviction.assess("X", history).score(), all.score());
+        assertEquals(HoldConviction.assess("X", history).factors(), all.factors());
+    }
+
+    @Test
+    void groupMaximaAddUpToTheSignalsTheyCover() {
+        assertEquals(78, HoldConviction.ALL_GROUPS.stream().mapToInt(HoldConviction.Group::maxPoints).sum());
+        // A stock that maxes out every signal reaches exactly 100 from 50 only if the maxima are right.
+        HoldConviction.Assessment strong = HoldConviction.assess("S", bars(i -> 100 + 0.35 * i));
+        strong.factors().forEach(factor -> assertTrue(
+                Math.abs(factor.points()) <= factor.group().maxPoints(), factor.toString()));
+    }
+
+    @Test
+    void aDipBuyerLeavingOutTimingIsNotMarkedDownForTheDip() {
+        // Long uptrend, then a sharp two-week drop: timing signals are negative, the trend is not.
+        List<MarketBar> dip = bars(i -> {
+            double trend = 100 + 0.3 * Math.min(i, SESSIONS - 12);
+            return i < SESSIONS - 12 ? trend : trend * (1 - 0.012 * (i - (SESSIONS - 12)));
+        });
+        java.util.Set<HoldConviction.Group> dipBuyer = java.util.EnumSet.of(
+                HoldConviction.Group.LONG_TERM, HoldConviction.Group.MEDIUM_TERM, HoldConviction.Group.RISK);
+
+        HoldConviction.Assessment withoutTiming = HoldConviction.assess("D", dip, dipBuyer);
+
+        assertTrue(withoutTiming.factors().stream().noneMatch(f -> f.group() == HoldConviction.Group.TIMING),
+                withoutTiming.toString());
+        assertEquals(HoldConviction.Level.HIGH, withoutTiming.level(), withoutTiming.toString());
+    }
+
+    @Test
+    void aSubsetScoreIsStretchedOntoTheFullScale() {
+        // A steady decline, judged on risk alone: steady volatility is its only signal (+4 of 8),
+        // which stretched to the full 78-point range reads as 50 + 4 * 78 / 8 = 89.
+        HoldConviction.Assessment riskOnly = HoldConviction.assess("R", bars(i -> 100 - 0.05 * i),
+                java.util.EnumSet.of(HoldConviction.Group.RISK));
+
+        assertEquals(1, riskOnly.factors().size(), riskOnly.toString());
+        assertEquals(89, riskOnly.score());
+    }
+
+    @Test
+    void reasonsThatAreNotSignalsHaveNoGroup() {
+        HoldConviction.Assessment unknown = HoldConviction.assess("N", List.of(), java.util.EnumSet.of(HoldConviction.Group.RISK));
+        assertEquals(null, unknown.factors().get(0).group());
+    }
 }

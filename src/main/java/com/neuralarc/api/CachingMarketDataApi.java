@@ -27,7 +27,8 @@ import java.util.function.LongSupplier;
  * <p>Intraday bars are cached by exact request only. Their windows differ by interval, and widening
  * a one-minute window to two years would fetch hundreds of thousands of bars to save a call.
  *
- * <p>Wrap a client for one bulk run and discard it. Instances are safe to share across the threads
+ * <p>Wrap a client for one bulk run and discard it, or use {@link #withTtl} for a longer-lived shared
+ * cache. Instances are safe to share across the threads
  * that analyse symbols in parallel; entries are immutable and the maps are concurrent.
  */
 public final class CachingMarketDataApi implements AlpacaMarketDataApi {
@@ -46,6 +47,14 @@ public final class CachingMarketDataApi implements AlpacaMarketDataApi {
 
     public CachingMarketDataApi(AlpacaMarketDataApi delegate) {
         this(delegate, DEFAULT_TTL_MILLIS, System::currentTimeMillis);
+    }
+
+    /**
+     * A cache that lives longer than one run, for data several features read: conviction scoring for
+     * every strategy shares one, so a symbol's history is fetched at most once per {@code ttl}.
+     */
+    public static CachingMarketDataApi withTtl(AlpacaMarketDataApi delegate, java.time.Duration ttl) {
+        return new CachingMarketDataApi(delegate, ttl == null ? DEFAULT_TTL_MILLIS : ttl.toMillis(), System::currentTimeMillis);
     }
 
     CachingMarketDataApi(AlpacaMarketDataApi delegate, long ttlMillis, LongSupplier clock) {

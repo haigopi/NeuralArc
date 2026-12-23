@@ -351,6 +351,8 @@ public class TradingFrame extends JFrame {
   private final JButton smartPicksButton = new JButton("Smart Picks");
   private final JPopupMenu smartPicksMenu = new JPopupMenu();
   private final JButton riskDashboardButton = new JButton("Risk Analysis");
+  /** One daily-bars cache for conviction scoring, shared by loss harvesting and strategy recommendations. */
+  private final ConvictionBars convictionBars = new ConvictionBars(HttpAlpacaMarketDataApi::new);
   private final JButton portfolioActionsButton = new JButton("Portfolio");
   private final JButton settingsButton = new JButton("Settings");
   private final JButton legalDisclosureButton = new JButton("Legal Disclosure");
@@ -1087,9 +1089,10 @@ public class TradingFrame extends JFrame {
       @Override
       public java.util.Map<String, com.neuralarc.analytics.HoldConviction.Assessment> assessHoldConviction(
           List<String> symbols) {
-        LossHarvestAnalysis.BarSource source = connectionOk && !runtimeApiKey.isBlank()
-            ? new HttpAlpacaMarketDataApi(runtimeApiKey, runtimeApiSecret)::getDailyBars
+        com.neuralarc.api.AlpacaMarketDataApi bars = connectionOk
+            ? convictionBars.forCredentials(runtimeApiKey, runtimeApiSecret)
             : null;
+        LossHarvestAnalysis.BarSource source = bars == null ? null : bars::getDailyBars;
         return LossHarvestAnalysis.run(TradingFrame.this, symbols, source);
       }
 
