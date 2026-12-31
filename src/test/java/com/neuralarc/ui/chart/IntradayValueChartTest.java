@@ -11,6 +11,8 @@ import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IntradayValueChartTest {
     @Test
@@ -60,6 +62,38 @@ class IntradayValueChartTest {
         } finally {
             g.dispose();
         }
+    }
+
+    @Test
+    void theReferenceLineHasItsOwnColourAndARangeDrawsNone() {
+        IntradayValueChart chart = new IntradayValueChart(ZoneOffset.UTC);
+        chart.setSize(420, 180);
+        List<IntradayValueSample> samples = List.of(sample(0, "20100"), sample(5, "20200"));
+        chart.setSamples(samples, "Live account");
+        assertTrue(paintsAmber(chart));
+
+        var date = java.time.format.DateTimeFormatter.ofPattern("MMM d").withZone(ZoneOffset.UTC);
+        chart.setSpan(samples, "Live account",
+                new IntradayValueChart.Span("Past month", "past month", date, date, "None"));
+        assertFalse(paintsAmber(chart));
+    }
+
+    /** Looks for the reference line's amber by hue, since anti-aliasing blends a 1px line's exact colour. */
+    private static boolean paintsAmber(IntradayValueChart chart) {
+        BufferedImage image = new BufferedImage(420, 180, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+        chart.paint(g);
+        g.dispose();
+        for (int x = 0; x < image.getWidth(); x++) {
+            for (int y = 0; y < image.getHeight(); y++) {
+                java.awt.Color pixel = new java.awt.Color(image.getRGB(x, y));
+                if (pixel.getRed() > 60 && pixel.getGreen() > pixel.getRed() / 2
+                        && pixel.getGreen() < pixel.getRed() * 0.85 && pixel.getBlue() < pixel.getGreen() / 2) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static IntradayValueSample sample(int minute, String value) {

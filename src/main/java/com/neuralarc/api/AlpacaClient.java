@@ -1,5 +1,6 @@
 package com.neuralarc.api;
 
+import com.neuralarc.model.EquityPoint;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
@@ -90,6 +91,14 @@ public interface AlpacaClient {
     /** Account equity now and at the previous close; empty when the account cannot be read. */
     default Optional<AlpacaAccountEquity> getAccountEquity() {
         return Optional.empty();
+    }
+
+    /**
+     * Account equity over {@code period} ("1W", "all") in {@code timeframe} steps ("15Min", "1D"), oldest
+     * first; empty when the history cannot be read.
+     */
+    default List<EquityPoint> getPortfolioHistory(String period, String timeframe) {
+        return List.of();
     }
 
     BigDecimal getLatestPrice(String symbol);

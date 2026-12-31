@@ -425,8 +425,8 @@ public class TradingFrame extends JFrame {
   private final PortfolioActionsController portfolioActionsController;
   private final PortfolioCaptureRuns portfolioCaptureRuns;
   private final AccountEquityRecorder accountEquityRecorder;
-  private final com.neuralarc.ui.chart.IntradayValueChart accountEquityChart =
-      new com.neuralarc.ui.chart.IntradayValueChart(java.time.ZoneId.systemDefault());
+  private final AccountEquityHistory accountEquityHistory;
+  private final AccountEquityPanel accountEquityPanel;
   // Reads Alpaca account equity every 30s so each minute of the day gets its point.
   private Timer accountEquitySampleTimer;
   private final AtomicBoolean accountEquityFetchInFlight = new AtomicBoolean(false);
@@ -795,6 +795,10 @@ public class TradingFrame extends JFrame {
     accountEquityRecorder = new AccountEquityRecorder(
         new com.neuralarc.db.SqliteAccountEquityRepository(appDatabase), accountEquityWriter,
         java.time.Clock.systemUTC(), this::log);
+    accountEquityHistory = new AccountEquityHistory(
+        new com.neuralarc.db.SqliteAccountEquityHistoryRepository(appDatabase), java.time.Clock.systemUTC(), this::log);
+    accountEquityPanel = new AccountEquityPanel(accountEquityHistory, accountEquityRecorder::today,
+        accountEquityWriter, java.time.ZoneId.systemDefault());
     workspaceValueRecorder = new WorkspaceValueRecorder(
         new com.neuralarc.db.SqliteWorkspaceValueRepository(appDatabase), accountEquityWriter,
         java.time.Clock.systemUTC(), this::log);
@@ -2729,7 +2733,7 @@ public class TradingFrame extends JFrame {
     eventLogScrollPane.getViewport().setOpaque(false);
     eventLogScrollPane.getViewport().setBackground(new Color(0, 0, 0, 0));
     // Account Equity and Logs are separate sections side by side; the log has its own filter and clear.
-    CollapsibleSectionPanel equitySection = new CollapsibleSectionPanel("Account Equity", accountEquityChart);
+    CollapsibleSectionPanel equitySection = new CollapsibleSectionPanel("Account Equity", accountEquityPanel);
     JPanel logsContent = new JPanel(new BorderLayout(0, 4));
     logsContent.setOpaque(false);
     logsContent.add(createEventLogToolbar(), BorderLayout.NORTH);
@@ -10859,6 +10863,7 @@ public class TradingFrame extends JFrame {
       try {
         clients.forEach((mode, client) -> client.getAccountEquity().ifPresent(
             equity -> accountEquityRecorder.record(mode, equity.equity(), equity.lastEquity())));
+        clients.forEach(accountEquityHistory::refresh);
       } finally {
         accountEquityFetchInFlight.set(false);
         SwingUtilities.invokeLater(this::refreshAccountEquityChart);
@@ -10870,8 +10875,7 @@ public class TradingFrame extends JFrame {
     if (accountEquityRecorder == null) {
       return;
     }
-    accountEquityChart.setSamples(accountEquityRecorder.today(selectedViewMode),
-        selectedViewMode == StrategyMode.LIVE ? "Live account" : "Paper account");
+    accountEquityPanel.show(selectedViewMode);
   }
 
   /**

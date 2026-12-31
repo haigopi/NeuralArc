@@ -206,6 +206,14 @@ public class HelpDialog extends JDialog {
             "The chart uses live daily prices from Alpaca. Volume comes from the free IEX feed, which sees only part of all US trading, so compare the volume bars with each other rather than with other websites. The guide describes what the chart shows; it is not a recommendation to buy or sell."
         },
         {
+            "Application - How do I read the Account Equity chart?",
+            "It shows your Alpaca account's total value (cash plus every position) for the mode you are viewing; Paper and Live are kept separate. Pick a range under the chart: 1D, 1W, 1M to 12M, or All.\n\n" +
+            "- 1D is today, one reading a minute while NeuralArc is connected. The change is measured from the previous close, drawn as the dashed line.\n" +
+            "- Longer ranges use Alpaca's account history, including days when NeuralArc was not running. The change is measured from the close on the day the range starts. If your account is newer than the range, the chart says \"Since\" and the first date it has.\n" +
+            "- The history is saved on this computer and refreshed about every 15 minutes while connected, so the last saved copy still shows when you are offline.\n\n" +
+            "The change is the difference in account value, so money you deposit or withdraw during the range counts in it as well as trading gains and losses."
+        },
+        {
             "Application - What do the portfolio figures under the grid and in the bottom bar mean?",
             "Two places show these figures. The row under each workspace's grid covers that tab only, with its P&L (Realized, Total, Today, Win) followed by the figures below, and the tab name's tooltip adds unrealized P&L, open positions and the planned budget; it switches the moment you pick another tab. The upper bottom bar of the window totals every workspace. Both recalculate whenever the grid refreshes, so fills, new orders and price moves appear in both at once. Hover over any figure for its explanation.\n\n" +
             "- Market Value (bottom bar) is what the shares held now are worth at the latest price.\n" +

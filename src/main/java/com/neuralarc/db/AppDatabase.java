@@ -215,6 +215,21 @@ public final class AppDatabase {
         applyMigration("024_prune_repeated_order_status_events", this::migration024);
         applyMigration("025_agent_tool_calls", this::migration025);
         applyMigration("026_history_reentry_schedules", this::migration026);
+        applyMigration("027_account_equity_history", this::migration027);
+    }
+
+    /** Alpaca's account equity history, saved per mode and resolution for the longer chart ranges. */
+    private void migration027() throws SQLException {
+        try (Statement st = connection.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS account_equity_history (
+                        mode        TEXT    NOT NULL,
+                        resolution  TEXT    NOT NULL,
+                        point_epoch INTEGER NOT NULL,
+                        equity      TEXT    NOT NULL,
+                        PRIMARY KEY (mode, resolution, point_epoch)
+                    )""");
+        }
     }
 
     /** One standing Trade History re-entry scan per trading mode. */

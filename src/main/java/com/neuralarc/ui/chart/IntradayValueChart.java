@@ -4,6 +4,7 @@ import com.formdev.flatlaf.FlatLaf;
 import com.neuralarc.model.IntradayValueSample;
 import com.neuralarc.util.FontLoader;
 import com.neuralarc.util.Monetary;
+import com.neuralarc.util.ThemeColors;
 
 import javax.swing.JComponent;
 import javax.swing.UIManager;
@@ -26,14 +27,15 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
- * A value over today as a single line, one point per minute: the broker account's equity at the top of
- * the window, one workspace's holdings beside the grid.
+ * A value over time as a single line: today one point per minute, or a longer {@link Span}. Used for the
+ * broker account's equity at the top of the window and one workspace's holdings beside the grid.
  *
  * <p>The header states the latest value and the day's change against its baseline (the previous
  * close), with an explicit sign so the direction never rests on colour alone. The baseline is drawn as a
- * faint dashed reference line, so above or below it reads as up or down on the day at a glance. The
+ * dashed reference line in its own color, so above or below it reads as up or down on the day at a glance. The
  * plot keeps a thin line over a faint area, recessive gridlines and time labels at the ends; hovering
  * shows a crosshair and the exact reading for that minute. One series, so the title names it and
  * there is no legend.
@@ -50,6 +52,16 @@ public final class IntradayValueChart extends JComponent {
     private final String title;
     private String baselineLabel = "Prev close";
     private int hoverIndex = -1;
+    private Span span;
+
+    /**
+     * How to word and label a line that covers more than today. {@code title} heads it ("Past month"),
+     * {@code suffix} follows the change ("past month"), {@code axis} and {@code reading} format the end
+     * labels and the hovered point, and {@code emptyMessage} stands in while there is no data.
+     */
+    public record Span(String title, String suffix, DateTimeFormatter axis, DateTimeFormatter reading,
+                       String emptyMessage) {
+    }
 
     public IntradayValueChart(ZoneId displayZone) {
         this("Account Equity", displayZone);
@@ -99,18 +111,37 @@ public final class IntradayValueChart extends JComponent {
 
     /** As above, naming the dashed baseline, e.g. "Prev close" or "Day start". */
     public void setSamples(List<IntradayValueSample> samples, String scopeLabel, String baselineLabel) {
+        apply(samples, scopeLabel, baselineLabel, null);
+    }
+
+    /**
+     * Shows a multi-day line. Each sample's baseline is the value the range starts from, so the change is
+     * measured over the range; points are evenly spaced (closed nights and weekends take no room) and no
+     * previous-close line is drawn.
+     */
+    public void setSpan(List<IntradayValueSample> samples, String scopeLabel, Span span) {
+        apply(samples, scopeLabel, null, span);
+    }
+
+    public ZoneId displayZone() {
+        return displayZone;
+    }
+
+    private void apply(List<IntradayValueSample> samples, String scopeLabel, String baselineLabel, Span nextSpan) {
         List<IntradayValueSample> next = samples == null ? List.of() : List.copyOf(samples);
         String nextLabel = scopeLabel == null ? "" : scopeLabel;
         String nextBaseline = baselineLabel == null || baselineLabel.isBlank() ? "Prev close" : baselineLabel;
-        if (next.equals(this.samples) && nextLabel.equals(this.scopeLabel) && nextBaseline.equals(this.baselineLabel)) {
+        if (Objects.equals(nextSpan, span) && next.equals(this.samples) && nextLabel.equals(this.scopeLabel) && nextBaseline.equals(this.baselineLabel)) {
             return;
         }
         this.samples = next;
+        this.span = nextSpan;
         this.scopeLabel = nextLabel;
         this.baselineLabel = nextBaseline;
         if (hoverIndex >= next.size()) {
             hoverIndex = -1;
         }
+        getAccessibleContext().setAccessibleName(title + " " + suffix());
         getAccessibleContext().setAccessibleDescription(headline());
         repaint();
     }
@@ -122,10 +153,14 @@ public final class IntradayValueChart extends JComponent {
     /** "$20,512.40  +$312.10 (+1.54%) today", or a waiting message before the first sample. */
     public String headline() {
         if (samples.isEmpty()) {
-            return "Waiting for the first reading";
+            return span == null ? "Waiting for the first reading" : span.emptyMessage();
         }
         IntradayValueSample last = samples.get(samples.size() - 1);
-        return money(last.value()) + "  " + change(last.baseline(), last.value()) + " today";
+        return money(last.value()) + "  " + change(last.baseline(), last.value()) + " " + suffix();
+    }
+
+    private String suffix() {
+        return span == null ? "today" : span.suffix();
     }
 
     /** Signed change from {@code start} to {@code value}, with its percent: "+$312.10 (+1.54%)". */
@@ -152,6 +187,9 @@ public final class IntradayValueChart extends JComponent {
             return 0;
         }
         double fraction = Math.max(0, Math.min(1, (x - left) / (double) width));
+        if (span != null) {
+            return (int) Math.round(fraction * (samples.size() - 1));
+        }
         long start = samples.get(0).minute().getEpochSecond();
         long span = samples.get(samples.size() - 1).minute().getEpochSecond() - start;
         long target = start + Math.round(fraction * span);
@@ -192,7 +230,9 @@ public final class IntradayValueChart extends JComponent {
             if (samples.isEmpty()) {
                 g.setFont(FontLoader.ui(Font.PLAIN, 11f));
                 g.setColor(mutedText());
-                String message = "The first point appears once the Alpaca account is read.";
+                String message = span == null
+                        ? "The first point appears once the Alpaca account is read."
+                        : span.emptyMessage();
                 FontMetrics metrics = g.getFontMetrics();
                 g.drawString(message, (plotLeft + right - metrics.stringWidth(message)) / 2, (plotTop + plotBottom) / 2);
                 return;
@@ -211,7 +251,7 @@ public final class IntradayValueChart extends JComponent {
         int afterTitle = x + titleMetrics.stringWidth(title) + 8;
         g.setFont(FontLoader.ui(Font.PLAIN, 11f));
         g.setColor(mutedText());
-        g.drawString("Today" + (scopeLabel.isBlank() ? "" : " · " + scopeLabel), afterTitle, y + titleMetrics.getAscent());
+        g.drawString((span == null ? "Today" : span.title()) + (scopeLabel.isBlank() ? "" : " · " + scopeLabel), afterTitle, y + titleMetrics.getAscent());
         if (samples.isEmpty()) {
             return;
         }
@@ -224,13 +264,13 @@ public final class IntradayValueChart extends JComponent {
         int afterValue = x + g.getFontMetrics().stringWidth(value) + 10;
         g.setFont(FontLoader.ui(Font.BOLD, 11f));
         g.setColor(ChartPalette.signColor(last.dayChange().doubleValue()));
-        String dayChange = change(last.baseline(), last.value()) + " today";
+        String dayChange = change(last.baseline(), last.value()) + " " + suffix();
         g.drawString(dayChange, afterValue, line2 + 2);
     }
 
     private void paintPlot(Graphics2D g, int left, int top, int right, int bottom) {
         double previousClose = samples.get(samples.size() - 1).baseline().doubleValue();
-        // The previous close is in range, so its reference line is always on the plot.
+        // The baseline is in range (over a span it is the first point), so the reference line stays on the plot.
         double min = Math.min(previousClose, samples.stream().mapToDouble(s -> s.value().doubleValue()).min().orElse(0));
         double max = Math.max(previousClose, samples.stream().mapToDouble(s -> s.value().doubleValue()).max().orElse(0));
         double pad = Math.max((max - min) * 0.12, Math.max(1, Math.abs(max) * 0.002));
@@ -251,24 +291,20 @@ public final class IntradayValueChart extends JComponent {
         }
 
         long start = samples.get(0).minute().getEpochSecond();
-        long span = Math.max(1, samples.get(samples.size() - 1).minute().getEpochSecond() - start);
+        long seconds = Math.max(1, samples.get(samples.size() - 1).minute().getEpochSecond() - start);
         int[] xs = new int[samples.size()];
         int[] ys = new int[samples.size()];
         for (int i = 0; i < samples.size(); i++) {
-            xs[i] = samples.size() == 1
-                    ? right
-                    : left + (int) Math.round((samples.get(i).minute().getEpochSecond() - start) * (right - left) / (double) span);
+            double fraction = span == null
+                    ? (samples.get(i).minute().getEpochSecond() - start) / (double) seconds
+                    : i / (double) Math.max(1, samples.size() - 1);
+            xs[i] = samples.size() == 1 ? right : left + (int) Math.round(fraction * (right - left));
             ys[i] = yFor(samples.get(i).value().doubleValue(), low, high, top, bottom);
         }
 
-        int closeY = yFor(previousClose, low, high, top, bottom);
-        g.setColor(withAlpha(mutedText(), 170));
-        g.setStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 1f, new float[]{4f, 4f}, 0f));
-        g.drawLine(left, closeY, right, closeY);
-        g.setStroke(new BasicStroke(1f));
-        String closeLabel = baselineLabel;
-        g.drawString(closeLabel, right - metrics.stringWidth(closeLabel),
-                closeY < top + metrics.getHeight() ? closeY + metrics.getAscent() + 2 : closeY - 3);
+        if (span == null) {
+            paintBaseline(g, previousClose, low, high, left, top, right, bottom);
+        }
 
         Color line = lineColor();
         if (samples.size() > 1) {
@@ -295,8 +331,9 @@ public final class IntradayValueChart extends JComponent {
         dot(g, xs[lastIndex], ys[lastIndex], line);
 
         g.setColor(mutedText());
-        String first = TIME.format(samples.get(0).minute().atZone(displayZone));
-        String last = TIME.format(samples.get(lastIndex).minute().atZone(displayZone));
+        DateTimeFormatter axis = span == null ? TIME.withZone(displayZone) : span.axis();
+        String first = axis.format(samples.get(0).minute());
+        String last = axis.format(samples.get(lastIndex).minute());
         int labelY = bottom + metrics.getAscent() + 4;
         g.drawString(first, left, labelY);
         if (lastIndex > 0 && right - metrics.stringWidth(last) > left + metrics.stringWidth(first) + 12) {
@@ -308,6 +345,20 @@ public final class IntradayValueChart extends JComponent {
         }
     }
 
+    private void paintBaseline(Graphics2D g, double previousClose, double low, double high,
+                               int left, int top, int right, int bottom) {
+        FontMetrics metrics = g.getFontMetrics();
+        int closeY = yFor(previousClose, low, high, top, bottom);
+        // Its own hue, so the reference line never reads as a gridline or as part of the value line.
+        g.setColor(baselineColor());
+        g.setStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 1f, new float[]{4f, 4f}, 0f));
+        g.drawLine(left, closeY, right, closeY);
+        g.setStroke(new BasicStroke(1f));
+        String closeLabel = baselineLabel;
+        g.drawString(closeLabel, right - metrics.stringWidth(closeLabel),
+                closeY < top + metrics.getHeight() ? closeY + metrics.getAscent() + 2 : closeY - 3);
+    }
+
     private void paintHover(Graphics2D g, int x, int y, int top, int bottom, int left, int right, Color line) {
         g.setColor(withAlpha(mutedText(), 150));
         g.setStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 1f, new float[]{3f, 3f}, 0f));
@@ -317,9 +368,11 @@ public final class IntradayValueChart extends JComponent {
 
         IntradayValueSample sample = samples.get(hoverIndex);
         String[] rows = {
-                TIME.format(sample.minute().atZone(displayZone)),
+                (span == null ? TIME.withZone(displayZone) : span.reading()).format(sample.minute()),
                 money(sample.value()),
-                change(sample.baseline(), sample.value()) + " since " + baselineLabel.toLowerCase(java.util.Locale.US)
+                change(sample.baseline(), sample.value()) + " since "
+                        + (span == null ? baselineLabel.toLowerCase(Locale.US)
+                        : span.axis().format(samples.get(0).minute()))
         };
         g.setFont(FontLoader.ui(Font.PLAIN, 11f));
         FontMetrics metrics = g.getFontMetrics();
@@ -393,6 +446,10 @@ public final class IntradayValueChart extends JComponent {
     private static Color lineColor() {
         // The dashboard accent, lifted for the dark surface so the 2px line keeps its contrast.
         return dark() ? new Color(102, 144, 227) : ChartPalette.ACCENT;
+    }
+
+    static Color baselineColor() {
+        return ThemeColors.color("NeuralArc.statusWarning", new Color(196, 138, 24));
     }
 
     private static Color tooltipBackground() {

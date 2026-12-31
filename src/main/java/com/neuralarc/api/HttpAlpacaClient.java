@@ -1,5 +1,6 @@
 package com.neuralarc.api;
 
+import com.neuralarc.model.EquityPoint;
 import com.neuralarc.model.MarketBar;
 import com.neuralarc.model.TimeInForce;
 import com.neuralarc.service.ApiRequestIdStore;
@@ -356,6 +357,23 @@ public class HttpAlpacaClient implements AlpacaClient {
         } catch (Exception ex) {
             LOGGER.log(Level.WARNING, "Failed to parse account equity", ex);
             return Optional.empty();
+        }
+    }
+
+    @Override
+    public List<EquityPoint> getPortfolioHistory(String period, String timeframe) {
+        String endpoint = tradingBaseUrl + "/v2/account/portfolio/history?period="
+                + URLEncoder.encode(period, StandardCharsets.UTF_8)
+                + "&timeframe=" + URLEncoder.encode(timeframe, StandardCharsets.UTF_8);
+        Optional<String> body = executeBody(baseRequest(endpoint).GET().build());
+        if (body.isEmpty()) {
+            return List.of();
+        }
+        try {
+            return AlpacaPortfolioHistoryParser.points(new JSONObject(body.get()));
+        } catch (Exception ex) {
+            LOGGER.log(Level.WARNING, "Failed to parse portfolio history", ex);
+            return List.of();
         }
     }
 
