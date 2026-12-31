@@ -716,6 +716,8 @@ class PortfolioActionsControllerTest {
         assertTrue(gateway.progress.awaitFinish());
         assertEquals(3, gateway.progress.total, "one window for the whole run");
         assertEquals(List.of("AMZN-id", "MOVE-id", "SMX-id"), gateway.archivedStrategyIds.stream().sorted().toList());
+        assertEquals(List.of("MOVE-id", "SMX-id"), gateway.deletedHistoryStrategyIds.stream().sorted().toList(),
+                "rows holding nothing are deleted; the finished trade keeps its history");
         assertTrue(gateway.cleanedGridStrategyIds.isEmpty(), "the cancelled row was not ticked, so it is not deleted");
     }
 
@@ -1266,11 +1268,15 @@ class PortfolioActionsControllerTest {
         @Override public StrategyService strategyServiceForMode(StrategyMode mode) { return service; }
         @Override public StrategyMode selectedViewMode() { return selectedViewMode; }
         private final java.util.List<String> archivedStrategyIds = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        private final java.util.List<String> deletedHistoryStrategyIds = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         @Override public StrategyService.ArchiveResult archiveStrategy(String strategyId, String reason) {
             archivedStrategyIds.add(strategyId);
             return StrategyService.ArchiveResult.success(strategyId);
         }
-        @Override public StrategyService.ArchiveResult deleteLocalTradeHistoryStrategy(String strategyId) { return StrategyService.ArchiveResult.success(strategyId); }
+        @Override public StrategyService.ArchiveResult deleteLocalTradeHistoryStrategy(String strategyId) {
+            deletedHistoryStrategyIds.add(strategyId);
+            return StrategyService.ArchiveResult.success(strategyId);
+        }
         @Override public StrategyService.ArchiveResult deleteLocalPaperStrategy(String strategyId) {
             deletedPaperStrategyIds.add(strategyId);
             return StrategyService.ArchiveResult.success(strategyId);

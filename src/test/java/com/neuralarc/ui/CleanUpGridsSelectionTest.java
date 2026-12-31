@@ -86,8 +86,8 @@ class CleanUpGridsSelectionTest {
 
         assertEquals(Optional.of(CleanUpGridsSelection.Kind.NEVER_PLACED), CleanUpGridsSelection.classify(cancelled));
         assertTrue(CleanUpGridsSelection.Kind.NEVER_PLACED.deletes());
-        assertTrue(!CleanUpGridsSelection.Kind.FINISHED.deletes() && !CleanUpGridsSelection.Kind.NOTHING_HELD.deletes(),
-                "only the never-placed kind deletes");
+        assertTrue(CleanUpGridsSelection.Kind.NOTHING_HELD.deletes());
+        assertTrue(!CleanUpGridsSelection.Kind.FINISHED.deletes(), "finished trades keep their history");
     }
 
     @Test

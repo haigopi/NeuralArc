@@ -722,14 +722,27 @@ final class PortfolioActionsController {
             PortfolioActionsSupport.BatchResult result = switch (kind) {
                 case NEVER_PLACED -> deleteNeverPlacedTargets(rows);
                 case FINISHED -> archiveClosedTargets(rows, "Archived by Clean Up Grids: finished trade holding nothing");
-                case NOTHING_HELD -> archiveTargets(rows,
-                        "Archived by Clean Up Grids: no shares held at the broker and no order working");
+                case NOTHING_HELD -> deleteHoldingNothingTargets(rows);
             };
             successes.addAll(result.successes());
             failures.addAll(result.failures());
             skipped.addAll(result.skipped());
         }
         return new PortfolioActionsSupport.BatchResult(successes, failures, skipped);
+    }
+
+    /** Archived first so the row stops being polled, then removed with its orders and events. */
+    private PortfolioActionsSupport.BatchResult deleteHoldingNothingTargets(List<ManagedStrategy> rows) {
+        return runTargetsInParallel(rows, entry -> {
+            StrategyService.ArchiveResult result = gateway.archiveStrategy(entry.strategy.id(),
+                    "Deleted by Clean Up Grids: no shares held at the broker and no order working");
+            if (result.success()) {
+                result = gateway.deleteLocalTradeHistoryStrategy(entry.strategy.id());
+            }
+            return result.success()
+                    ? TargetResult.success(entry.strategy.symbol())
+                    : TargetResult.failure(entry.strategy.symbol() + ": " + result.error());
+        });
     }
 
     /** Pending recommendations and rows cancelled by the operator go through the grid delete; invalid records through the history delete. */

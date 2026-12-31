@@ -30,11 +30,11 @@ final class CleanUpGridsSelection {
                         + " every fill stays in Trade History.",
                 false),
         /** Recorded as holding shares, but the broker holds none and no order is working. */
-        NOTHING_HELD("Rows holding nothing at the broker (archive)",
+        NOTHING_HELD("Rows holding nothing at the broker (delete)",
                 "Still active in name, recorded as bought, but no shares are held and no order is working - the"
-                        + " \"No shares held at the broker\" rows. Archived; if the broker ever shows a position again it is"
-                        + " picked up as a new row.",
-                false);
+                        + " \"No shares held at the broker\" rows. Permanently deleted, including their fills in Trade History"
+                        + " and realized P&L. If the broker ever shows a position again it is picked up as a new row.",
+                true);
 
         private final String label;
         private final String description;

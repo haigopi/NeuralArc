@@ -158,8 +158,8 @@ final class PortfolioActionsMenuBuilder {
                 )),
                 new PortfolioActionsMenu.Group("Clean Up Grids", "icons/delete.svg", List.of(
                         new PortfolioActionsMenu.Entry("Clean Up Grids…",
-                                "Pick what to clear off the grids, with counts: finished trades and rows holding nothing"
-                                        + " at the broker are archived (history is kept); rows that never reached the broker are deleted.",
+                                "Pick what to clear off the grids, with counts: finished trades are archived (history is kept);"
+                                        + " rows holding nothing at the broker and rows that never reached it are deleted.",
                                 "icons/delete.svg",
                                 controller::handleCleanUpGrids)
                 )),
