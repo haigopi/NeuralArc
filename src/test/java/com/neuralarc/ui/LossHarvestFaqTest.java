@@ -30,7 +30,7 @@ class LossHarvestFaqTest {
 
         assertTrue(text.contains("the 25th to the 31st"));
         assertEquals(25, LossHarvestWindow.FIRST_DAY);
-        assertTrue(text.contains("Losses under $" + LossHarvestPlanner.MIN_LOSS.stripTrailingZeros().toPlainString()));
+        assertTrue(text.contains("Losses under $" + LossHarvestPlanner.MIN_LOSS.stripTrailingZeros().toPlainString() + " are never recommended"));
     }
 
     @Test

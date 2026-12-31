@@ -1115,6 +1115,20 @@ class PortfolioActionsControllerTest {
     }
 
     @Test
+    void theMenuListsSmallLosersEvenWhenNoneIsRecommendedButTheAutomaticPromptDoesNot() {
+        FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
+        gateway.current = List.of(AverageDownTestEntries.position("TINY", 1, "10", "8"));
+        gateway.harvestGains = new BigDecimal("100");
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+
+        assertFalse(controller.handleLossHarvest(true));
+        assertTrue(gateway.harvestPlansShown.isEmpty());
+
+        assertTrue(controller.handleLossHarvest(false));
+        assertEquals(1, gateway.harvestPlansShown.get(0).decisions().size());
+    }
+
+    @Test
     void lossHarvestDoesNothingWhenTheOperatorSaysNotNow() {
         FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
         gateway.current = List.of(AverageDownTestEntries.position("BIG", 10, "10", "5"));

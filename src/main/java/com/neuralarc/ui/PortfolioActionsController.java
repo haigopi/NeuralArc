@@ -133,6 +133,10 @@ final class PortfolioActionsController {
             return java.util.Map.of();
         }
 
+        /** Lists the positions smaller than one share and closes the ones the operator ticks. */
+        default void closeFractionalPositions() {
+        }
+
         /** Reviews the losers a harvest would sell; empty when the operator declines. */
         /** False when the operator backs out of buying a recently harvested symbol. */
         default boolean confirmRepurchase(List<String> symbols, StrategyMode mode) {
@@ -1422,6 +1426,10 @@ final class PortfolioActionsController {
      *
      * @return true when the prompt was shown to the operator
      */
+    void handleCloseFractionalPositions() {
+        gateway.closeFractionalPositions();
+    }
+
     boolean handleLossHarvest(boolean automatic) {
         SellReport report = SellReport.named("Year-End Loss Harvesting");
         BigDecimal gains = gateway.realizedGainsYearToDate();
@@ -1429,12 +1437,13 @@ final class PortfolioActionsController {
         // Cheap check first: whether any loser fits inside the gains does not depend on conviction, so
         // there is no point analysing price history when nothing could be sold anyway.
         LossHarvestPlanner.Plan quick = LossHarvestPlanner.plan(gains, candidates);
-        if (quick.isEmpty()) {
+        // The menu shows every loser even when none is recommended, so the operator can still pick.
+        boolean nothingToOffer = quick.target().signum() <= 0 || quick.decisions().isEmpty();
+        if (nothingToOffer || (automatic && quick.isEmpty())) {
             if (!automatic) {
                 String reason = quick.target().signum() <= 0
                         ? "There are no net realized gains this year to offset, so there is nothing to harvest."
-                        : "No open position has a loss that fits within this year's realized gains of $"
-                                + quick.target().toPlainString() + ".";
+                        : "No open position is losing, so there is nothing to harvest.";
                 gateway.actionSkipped(report.menuLabel(), reason);
                 gateway.showMessage(reason, report.dialogTitle(), JOptionPane.INFORMATION_MESSAGE);
             }
@@ -1442,8 +1451,9 @@ final class PortfolioActionsController {
         }
         // Then think before recommending: score every loser and sell the weakest first, keeping the
         // high-conviction ones. The plan is shown even if it keeps everything, so the operator sees why.
+        List<String> worthAnalysing = LossHarvestPlanner.losingSymbols(candidates);
         java.util.Map<String, com.neuralarc.analytics.HoldConviction.Assessment> convictions =
-                gateway.assessHoldConviction(LossHarvestPlanner.losingSymbols(candidates));
+                worthAnalysing.isEmpty() ? java.util.Map.of() : gateway.assessHoldConviction(worthAnalysing);
         LossHarvestPlanner.Plan plan = LossHarvestPlanner.plan(gains, candidates, convictions);
         gateway.log(report.logPrefix() + " " + plan.rationale());
         Optional<LossHarvestSelection> selection = gateway.chooseLossHarvest(plan);

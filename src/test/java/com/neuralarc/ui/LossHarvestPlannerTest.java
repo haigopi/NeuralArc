@@ -77,6 +77,19 @@ class LossHarvestPlannerTest {
                 candidates("A:12", "B:7.51", "C:7.50"));
 
         assertEquals(List.of("C"), symbols(plan));
+        assertEquals(List.of("C", "B"), plan.decisions().stream()
+                .map(decision -> decision.candidate().symbol()).toList(), "every loser is listed; the winner is not");
+        assertEquals(LossHarvestPlanner.Action.SMALL, plan.decisions().get(1).action());
+        assertEquals(List.of("C"), LossHarvestPlanner.losingSymbols(candidates("A:12", "B:7.51", "C:7.50")),
+                "small losses are not worth analysing");
+    }
+
+    @Test
+    void aSmallLoserTheOperatorTickedIsSold() {
+        LossHarvestPlanner.Plan plan = LossHarvestPlanner.replanChosen(
+                new BigDecimal("100"), candidates("B:9"), Set.of("B-id"), java.util.Map.of());
+
+        assertEquals(List.of("B"), symbols(plan));
     }
 
     @Test

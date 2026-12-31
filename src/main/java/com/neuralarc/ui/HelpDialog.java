@@ -132,7 +132,7 @@ public class HelpDialog extends JDialog {
             "Loss Harvesting - How does it avoid harvesting too much?",
             "The target is your net realized gain so far this year, which already has any losses you took earlier subtracted. The plan never recommends losers whose combined loss is above it, because losses past the gains do nothing for those gains.\n\n" +
             "- Losers are taken weakest conviction first. One too big for what is left is skipped and later ones are still considered, so the total gets close to the target without crossing it.\n" +
-            "- Losses under $25 are ignored: they are not worth a sell order.\n" +
+            "- Losses under $25 are never recommended: they save very little tax. They are listed unticked, so you can still tick them or use Select all.\n" +
             "- When you click the button the plan is checked again against current prices and fills. A position that has since recovered, been sold, or would push the total past your gains is left out, and the log says how many were.\n" +
             "- Every losing position with shares is listed, including one resting on its target sell, which is cancelled before selling. Positions already being sold by another order are left out.\n" +
             "- You can tick past your gains to sell more: every ticked position is then sold. The IRS lets up to $3,000 a year of net loss reduce other income, and the rest carries forward.\n\n" +
@@ -233,6 +233,14 @@ public class HelpDialog extends JDialog {
             "- The add is priced at today's low — a price the market has already paid today, so the limit can fill.\n" +
             "- Review and Execute opens an order ticket with that buy filled in: the shares the plan needs, the limit price, and the time in force from Settings. Change anything you like, then submit; cancel and nothing is sent. Only the buy is submitted — the plan's exit price is not placed for you, so set a sell trigger yourself if you want it working.\n\n" +
             "Averaging down puts more money into a position already losing. If the price keeps falling, the larger position loses faster — the dialog says so before you act."
+        },
+        {
+            "Portfolio - How do I close a position smaller than one share?",
+            "Use Portfolio Actions > Fractional Shares > Close Fractional Positions. NeuralArc trades whole shares, so these never appear as strategies.\n\n" +
+            "- The list is read from the broker for the mode you are viewing, with each position's value and gain or loss, and the total for the ones ticked.\n" +
+            "- Nothing is sent until you press Close Selected. Each is closed with a market order, so the final amount can differ.\n" +
+            "- Fractions trade in regular market hours. A refused position is listed with the broker's reason.\n" +
+            "- These closes are not strategy orders, so they do not appear in Trade History or realized P&L. Use Alpaca's statements for tax records."
         },
         {
             "Application - What are pending scanner buy actions?",

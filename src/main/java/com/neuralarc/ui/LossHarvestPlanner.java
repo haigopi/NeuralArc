@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Predicate;
 
 /**
  * Chooses which losing positions to sell so their losses offset this year's realized gains, and
@@ -24,11 +23,12 @@ import java.util.function.Predicate;
  * selling it gives up a likely recovery for a tax saving that a weaker loser can provide just as well.
  * The rest are taken lowest conviction first, deepest loss breaking ties. A loser too big for what is
  * left of the target is skipped and later ones are still considered, so the total can approach the
- * target without crossing it. Losses under {@link #MIN_LOSS} are ignored: not worth a sell order.
+ * target without crossing it. Losses under {@link #MIN_LOSS} are never recommended, but they are still
+ * listed so the operator sees every losing position and can tick them.
  * Without an assessment for a symbol it ranks as neutral, so the plan falls back to deepest loss first.
  */
 final class LossHarvestPlanner {
-    /** Smallest loss, in dollars, worth harvesting. */
+    /** Smallest loss, in dollars, the plan recommends selling on its own. */
     static final BigDecimal MIN_LOSS = new BigDecimal("25.00");
 
     private LossHarvestPlanner() {
@@ -37,7 +37,8 @@ final class LossHarvestPlanner {
     enum Action {
         SELL("Sell"),
         KEEP("Keep"),
-        TOO_BIG("Not needed");
+        TOO_BIG("Not needed"),
+        SMALL("Small");
 
         private final String label;
 
@@ -67,7 +68,7 @@ final class LossHarvestPlanner {
      * @param sales         the losers to sell, in the order they were chosen
      * @param harvested     total loss the sales realize, as a positive number, never above {@code target}
      * @param skippedLosers losing positions left alone because they exceed what is left of the target
-     * @param decisions     every loser considered: sales first, then the kept ones, then the ones not needed
+     * @param decisions     every loser: sales first, then the kept ones, the ones not needed and the small ones
      * @param rationale     a plain-language account of how the sales were chosen
      */
     record Plan(
@@ -130,7 +131,9 @@ final class LossHarvestPlanner {
 
     /** Symbols of the losers big enough to matter: the ones worth analysing before planning. */
     static List<String> losingSymbols(List<ThresholdSellCandidates.Candidate> candidates) {
-        return losers(candidates).stream().map(candidate -> key(candidate.symbol())).distinct().toList();
+        return losers(candidates).stream()
+                .filter(candidate -> !isSmall(candidate))
+                .map(candidate -> key(candidate.symbol())).distinct().toList();
     }
 
     private static Plan build(
@@ -146,9 +149,15 @@ final class LossHarvestPlanner {
 
         List<Decision> kept = new ArrayList<>();
         List<ThresholdSellCandidates.Candidate> pool = new ArrayList<>();
+        List<Decision> small = new ArrayList<>();
         for (ThresholdSellCandidates.Candidate loser : losers(candidates)) {
             HoldConviction.Assessment conviction = conviction(known, loser.symbol());
-            if (keepHighConviction && conviction.isHigh()) {
+            // Only a recommendation skips small losses; one the operator ticked is sold like any other.
+            if (keepHighConviction && isSmall(loser)) {
+                small.add(new Decision(loser, conviction, Action.SMALL, "Not recommended: its $"
+                        + money(loser.unrealizedPnl().negate()) + " loss saves very little tax. "
+                        + "Tick it to sell it anyway."));
+            } else if (keepHighConviction && conviction.isHigh()) {
                 kept.add(new Decision(loser, conviction, Action.KEEP, "Keep: high conviction (" + conviction.score()
                         + "/100), so holding it for a recovery is worth more than its tax loss. "
                         + conviction.summary() + "."));
@@ -182,14 +191,19 @@ final class LossHarvestPlanner {
         List<Decision> decisions = new ArrayList<>(sold);
         decisions.addAll(kept);
         decisions.addAll(tooBig);
+        decisions.addAll(small);
         return new Plan(target, sales, Monetary.round(harvested), tooBig.size(), decisions,
-                rationale(target, Monetary.round(harvested), sold, kept, tooBig));
+                rationale(target, Monetary.round(harvested), sold, kept, tooBig, small.size()));
     }
 
     private static List<ThresholdSellCandidates.Candidate> losers(List<ThresholdSellCandidates.Candidate> candidates) {
-        Predicate<ThresholdSellCandidates.Candidate> bigEnough =
-                candidate -> candidate.unrealizedPnl().negate().compareTo(MIN_LOSS) >= 0;
-        return candidates == null ? List.of() : candidates.stream().filter(bigEnough).toList();
+        return candidates == null
+                ? List.of()
+                : candidates.stream().filter(candidate -> candidate.unrealizedPnl().signum() < 0).toList();
+    }
+
+    private static boolean isSmall(ThresholdSellCandidates.Candidate loser) {
+        return loser.unrealizedPnl().negate().compareTo(MIN_LOSS) < 0;
     }
 
     private static HoldConviction.Assessment conviction(Map<String, HoldConviction.Assessment> known, String symbol) {
@@ -217,8 +231,8 @@ final class LossHarvestPlanner {
     }
 
     private static String rationale(BigDecimal target, BigDecimal harvested, List<Decision> sold,
-                                    List<Decision> kept, List<Decision> tooBig) {
-        int losers = sold.size() + kept.size() + tooBig.size();
+                                    List<Decision> kept, List<Decision> tooBig, int small) {
+        int losers = sold.size() + kept.size() + tooBig.size() + small;
         if (losers == 0) {
             return "No open position has a loss worth harvesting.";
         }
@@ -242,6 +256,11 @@ final class LossHarvestPlanner {
         if (!tooBig.isEmpty()) {
             text.append(". ").append(symbols(tooBig)).append(tooBig.size() == 1 ? " is" : " are")
                     .append(" left alone because selling would go past your gains");
+        }
+        if (small > 0) {
+            text.append(". ").append(small).append(small == 1 ? " loss" : " losses").append(" under $")
+                    .append(MIN_LOSS.stripTrailingZeros().toPlainString())
+                    .append(small == 1 ? " is" : " are").append(" listed unticked");
         }
         return text.append('.').toString();
     }

@@ -212,6 +212,23 @@ class StrategyServiceTest {
     }
 
     @Test
+    void closePositionReportsASellTheBrokerRefused() {
+        InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
+        InMemoryOrderRepository orders = new InMemoryOrderRepository();
+        FakeAlpacaClient alpaca = new FakeAlpacaClient();
+        alpaca.position = Optional.of(new AlpacaPositionData("AAPL", new BigDecimal("7"), new BigDecimal("8.00"), new BigDecimal("9.50"), "{}"));
+        alpaca.rejectLimitSellsAsInactive = true;
+        StrategyService service = service(strategies, orders, new InMemoryEventRepository(), alpaca);
+        Strategy strategy = baseStrategy("AAPL", 10, new BigDecimal("8.00"));
+        strategies.save(strategy);
+
+        StrategyService.StrategyCreationResult result = service.closePosition(strategy.id());
+
+        assertTrue(!result.success() && result.error().contains("not active"), result.error());
+        assertTrue(strategies.findById(strategy.id()).orElseThrow().currentState() != StrategyLifecycleState.SELL_PLACED);
+    }
+
+    @Test
     void closePositionWithMarketTypeSubmitsMarketSellOrder() {
         InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
         InMemoryOrderRepository orders = new InMemoryOrderRepository();
@@ -1680,6 +1697,17 @@ class StrategyServiceTest {
     }
 
     @Test
+    void syncRemoteStrategiesSkipsAPositionSmallerThanOneShare() {
+        InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
+        FakeAlpacaClient alpaca = new FakeAlpacaClient();
+        alpaca.allPositions = List.of(new AlpacaPositionData("VRAX", new BigDecimal("0.4"), new BigDecimal("2.00"), new BigDecimal("2.29"), "{}"));
+        StrategyService service = service(strategies, new InMemoryOrderRepository(), new InMemoryEventRepository(), alpaca);
+
+        assertTrue(service.syncRemoteStrategies().isEmpty());
+        assertTrue(strategies.findAll().isEmpty());
+    }
+
+    @Test
     void cancelPendingLimitBuysCancelsOnlyPendingLimitBuyOrdersAndPausesStrategy() {
         InMemoryStrategyRepository strategies = new InMemoryStrategyRepository();
         InMemoryOrderRepository orders = new InMemoryOrderRepository();
@@ -2545,6 +2573,7 @@ class StrategyServiceTest {
         private List<AlpacaPositionData> allPositions = List.of();
         private final List<AlpacaOrderData> submittedOrders = new ArrayList<>();
         private boolean rejectBuyOrdersWithSessionMessage;
+        private boolean rejectLimitSellsAsInactive;
         private TimeInForce lastSubmittedLimitBuyTimeInForce = TimeInForce.DAY;
         private TimeInForce lastSubmittedLimitSellTimeInForce = TimeInForce.DAY;
 
@@ -2594,6 +2623,10 @@ class StrategyServiceTest {
 
         @Override
         public AlpacaOrderData submitLimitSellOrder(String symbol, int quantity, BigDecimal limitPrice, String clientOrderId) {
+            if (rejectLimitSellsAsInactive) {
+                return new AlpacaOrderData("", clientOrderId, symbol, "sell", "limit", limitPrice, Monetary.zero(),
+                        Monetary.zero(), "api_error", "{\"code\":40010001,\"message\":\"asset AAPL is not active\"}");
+            }
             lastSubmittedLimitSellTimeInForce = TimeInForce.DAY;
             counter++;
             AlpacaOrderData order = new AlpacaOrderData("ord-" + counter, clientOrderId, symbol, "sell", "limit", limitPrice, Monetary.zero(), Monetary.zero(), "new", "{\"qty\":\"" + quantity + "\"}");

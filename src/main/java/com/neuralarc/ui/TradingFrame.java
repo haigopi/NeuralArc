@@ -1105,6 +1105,18 @@ public class TradingFrame extends JFrame {
       }
 
       @Override
+      public void closeFractionalPositions() {
+        HttpAlpacaClient client = alpacaClientForMode(selectedApplicationMode());
+        if (client == null) {
+          showMessage("Connect to Alpaca first.", FractionalPositionsDialog.TITLE, JOptionPane.WARNING_MESSAGE);
+          return;
+        }
+        FractionalPositionCloser.run(TradingFrame.this, selectedModeLabel(),
+            () -> FractionalPositions.from(client.getPositions()), client::liquidatePosition,
+            TradingFrame.this::log, () -> portfolioRefreshController.refresh(true));
+      }
+
+      @Override
       public void recordHarvestSale(Strategy strategy) {
         if (strategy.mode() == StrategyMode.LIVE) {
           washSaleLedger.record(strategy.symbol());

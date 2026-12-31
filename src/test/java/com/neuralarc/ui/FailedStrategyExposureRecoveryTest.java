@@ -21,6 +21,33 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class FailedStrategyExposureRecoveryTest {
 
     @Test
+    void aSymbolTheBrokerWillNotTradeIsNeverRecovered() {
+        Strategy strategy = failedStrategy();
+        strategy.setLastError("Broker rejected TARGET_SELL order: Asset WYFL is not active");
+
+        assertFalse(FailedStrategyExposureRecovery.strandedWithShares(strategy, 1));
+        assertFalse(FailedStrategyExposureRecovery.recover(strategy, true, false, "filled"));
+        assertEquals(StrategyStatus.FAILED, strategy.status());
+    }
+
+    @Test
+    void anyOtherRejectionIsRetriedOnlyOncePerGap() {
+        Strategy strategy = failedStrategy();
+        Instant start = Instant.parse("2026-12-31T19:00:00Z");
+
+        assertTrue(rejectThenRecover(strategy, start));
+        assertFalse(rejectThenRecover(strategy, start.plusSeconds(1)));
+        assertTrue(rejectThenRecover(strategy, start.plus(FailedStrategyExposureRecovery.REJECTION_RETRY_GAP)));
+    }
+
+    private static boolean rejectThenRecover(Strategy strategy, Instant at) {
+        strategy.setStatus(StrategyStatus.FAILED);
+        strategy.setCurrentState(StrategyLifecycleState.FAILED);
+        strategy.setLastError("Broker rejected TARGET_SELL order: Insufficient qty available");
+        return FailedStrategyExposureRecovery.recover(strategy, true, false, "filled", at);
+    }
+
+    @Test
     void aFailedRowDisplayingSharesIsStrandedAndNeedsRecovery() {
         assertTrue(FailedStrategyExposureRecovery.strandedWithShares(failedStrategy(), 10));
     }

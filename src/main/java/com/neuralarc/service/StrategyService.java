@@ -890,6 +890,11 @@ public class StrategyService {
                         + " contingent value right or option contract), so a strategy row could never trade it.");
                 continue;
             }
+            if (RemoteSyncAdoption.isFractionOnly(positionsBySymbol.get(symbol), openOrdersBySymbol.containsKey(symbol))) {
+                LOGGER.info("Not adopting " + symbol + ": the broker holds " + positionsBySymbol.get(symbol).quantity()
+                        .toPlainString() + " shares, less than one whole share. Sell the fraction at the broker.");
+                continue;
+            }
             if (RemoteSyncAdoption.skipSuppressed(symbol, suppressedSymbols, positionsBySymbol.get(symbol))) {
                 continue;
             }
@@ -1012,6 +1017,15 @@ public class StrategyService {
         strategy.setLatestOrderStatus(BrokerOrderStatusUtil.normalize(submitted.status()));
         strategy.setLatestAlpacaOrderId(order.alpacaOrderId());
         strategy.setLastTriggeredRuleType("MANUAL_EXIT");
+        if (order.status() == StrategyOrderStatus.REJECTED || order.status() == StrategyOrderStatus.FAILED) {
+            // Nothing is working at the broker, so this must not read as a placed sell.
+            String failure = BrokerRejectionMessageFormatter.failureMessage(submitted.rawJson(), StrategyStage.MANUAL_EXIT);
+            strategy.setLastError(failure);
+            strategyRepository.save(strategy);
+            stateMachine.transition(strategy, strategy.currentState(), StrategyEventType.ORDER_STATUS_UPDATED,
+                    failure, enrichedRawJson);
+            return StrategyCreationResult.failed(failure);
+        }
         strategyRepository.save(strategy);
         stateMachine.transition(
                 strategy,

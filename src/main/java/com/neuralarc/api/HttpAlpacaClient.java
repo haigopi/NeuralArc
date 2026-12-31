@@ -209,6 +209,30 @@ public class HttpAlpacaClient implements AlpacaClient {
         }
     }
 
+    /**
+     * Closes the whole position with a market order, fractions included. A refusal comes back as an order
+     * with no id and the broker's answer as its raw JSON.
+     */
+    public AlpacaOrderData liquidatePosition(String symbol) {
+        String endpoint = tradingBaseUrl + "/v2/positions/" + URLEncoder.encode(symbol.toUpperCase(), StandardCharsets.UTF_8);
+        HttpRequest request = baseRequest(endpoint).DELETE().build();
+        try {
+            logRequest("DELETE", endpoint, null);
+            HttpResponse<String> response = sendTracked(request);
+            recordRequestId("liquidatePosition", "DELETE", endpoint, response);
+            String body = response.body() == null ? "{}" : response.body();
+            logResponse("DELETE", endpoint, response.statusCode(), body);
+            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                return toOrderData(parseObject(body));
+            }
+            return new AlpacaOrderData("", "", symbol, "", "market", Monetary.zero(), Monetary.zero(),
+                    Monetary.zero(), "api_error", parseObject(body).toString(), null);
+        } catch (Exception ex) {
+            LOGGER.log(Level.WARNING, "Failed to close position " + symbol, ex);
+            return AlpacaOrderData.transportFailure(ex.getMessage());
+        }
+    }
+
     @Override
     public Optional<AlpacaPositionData> getPosition(String symbol) {
         if (symbol == null || symbol.isBlank()) {

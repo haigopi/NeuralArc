@@ -298,7 +298,9 @@ public final class StrategyTablePresenter {
         if ((strategy.status() == StrategyStatus.FAILED || strategy.currentState() == StrategyLifecycleState.FAILED)
                 && position != null && position.getTotalShares() > 0) {
             // The broker still holds shares, so "Position Closed" would be untrue; recovery restores the row.
-            return "Position Held (Recovering)";
+            return FailedStrategyExposureRecovery.refusedAsUntradable(strategy)
+                    ? "Position Held (Not Tradable at Broker)"
+                    : "Position Held (Recovering)";
         }
         String completedLabel = completedBookedStatusLabel(strategy, realizedPnl, lastSellPrice);
         if (!completedLabel.isBlank()) {

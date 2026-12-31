@@ -78,6 +78,12 @@ final class PortfolioActionsMenuBuilder {
                                 "icons/delete.svg",
                                 () -> controller.handleSellAction(PortfolioActionsSupport.Scope.LOSS_ONLY_MARKET, SellSubmissionType.MARKET))
                 )),
+                new PortfolioActionsMenu.Group("Fractional Shares", "icons/close.svg", List.of(
+                        new PortfolioActionsMenu.Entry("Close Fractional Positions…",
+                                "Positions under one share at the broker: see the gain or loss, then close the ones you pick.",
+                                "icons/close.svg",
+                                controller::handleCloseFractionalPositions)
+                )),
                 new PortfolioActionsMenu.Group("Sell Triggers", "icons/submit.svg", List.of(
                         new PortfolioActionsMenu.Entry("Position All Sell Triggers",
                                 "Place the resting sell order for every open position that has a target price.",

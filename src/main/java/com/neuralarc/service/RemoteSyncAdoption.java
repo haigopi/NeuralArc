@@ -5,6 +5,8 @@ import com.neuralarc.api.AlpacaPositionData;
 import com.neuralarc.model.Strategy;
 import com.neuralarc.model.StrategyStatus;
 
+import java.math.BigDecimal;
+
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -79,7 +81,16 @@ public final class RemoteSyncAdoption {
         return owned;
     }
 
+    /**
+     * A position smaller than one share (a fraction left by a reverse split, say) that nothing is working
+     * on. The app trades whole shares, so a row for it could only read as holding nothing: cleaning it up
+     * and adopting it again would repeat for ever.
+     */
+    static boolean isFractionOnly(AlpacaPositionData position, boolean hasOpenOrder) {
+        return !hasOpenOrder && position != null && position.quantity().abs().compareTo(BigDecimal.ONE) < 0;
+    }
+
     private static boolean holdsShares(AlpacaPositionData position) {
-        return position != null && position.exists();
+        return position != null && position.quantity().compareTo(BigDecimal.ONE) >= 0;
     }
 }
