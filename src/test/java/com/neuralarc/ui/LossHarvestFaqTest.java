@@ -20,7 +20,7 @@ class LossHarvestFaqTest {
                 entries.add(entry[0] + "\n" + entry[1]);
             }
         }
-        assertEquals(3, entries.size());
+        assertEquals(4, entries.size());
         return String.join("\n\n", entries);
     }
 
@@ -53,5 +53,10 @@ class LossHarvestFaqTest {
         assertTrue(text.contains(com.neuralarc.analytics.HoldConviction.HIGH_AT + " or more is high conviction"));
         assertTrue(text.contains(com.neuralarc.analytics.HoldConviction.LOW_AT + " or less is low conviction"));
         assertTrue(text.contains("weakest conviction first"));
+    }
+
+    @Test
+    void quotesTheRealWashSaleWindow() throws Exception {
+        assertTrue(faqText().contains("within " + com.neuralarc.service.WashSaleLedger.WINDOW_DAYS + " days"));
     }
 }

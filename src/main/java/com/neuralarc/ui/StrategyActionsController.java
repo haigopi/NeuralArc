@@ -143,6 +143,11 @@ public final class StrategyActionsController {
             return;
         }
 
+        if (!gateway.confirmRepurchase(java.util.List.of(entry.strategy().symbol()), StrategyMode.LIVE)) {
+            actionLog.canceled("Promote to Live " + entry.strategy().symbol());
+            return;
+        }
+
         StrategyService.LivePromotionResult result = liveService.promotePaperStrategyToLive(
                 entry.strategy().id(),
                 new StrategyService.LivePromotionEdits(
@@ -242,6 +247,11 @@ public final class StrategyActionsController {
         int quantity = selection.get().quantity();
         if (quantity <= 0) {
             actionLog.skipped("Buy More " + strategy.symbol(), "Quantity must be greater than zero.");
+            return;
+        }
+
+        if (!gateway.confirmRepurchase(java.util.List.of(strategy.symbol()), strategy.mode())) {
+            actionLog.canceled("Buy More " + strategy.symbol());
             return;
         }
 
@@ -682,6 +692,10 @@ public final class StrategyActionsController {
         void publishAnalytics(AnalyticsEvent event);
 
         int confirm(String message, String title, int optionType, int messageType);
+        /** False when the operator backs out of buying a recently harvested symbol. */
+        default boolean confirmRepurchase(java.util.List<String> symbols, StrategyMode mode) {
+            return true;
+        }
         void showMessage(String message, String title, int messageType);
         PromotionDialogResult showLivePromotionDialog(
                 StrategyService.LivePromotionPreview preview,

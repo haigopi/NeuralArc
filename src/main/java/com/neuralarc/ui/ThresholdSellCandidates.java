@@ -8,6 +8,7 @@ import java.math.RoundingMode;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Every open position the threshold sell could act on, before any rule is applied.
@@ -69,16 +70,40 @@ final class ThresholdSellCandidates {
 
     /** @return sellable open positions, biggest winner first, so the grid reads top-down by P&amp;L. */
     static List<Candidate> collect(List<ManagedStrategy> scope, Function<String, String> workspaceLabel) {
+        return collect(scope, workspaceLabel, ThresholdSellCandidates::isSellable);
+    }
+
+    /** As {@link #collect}, but also the positions resting on their own target sell: see {@link #isHarvestable}. */
+    static List<Candidate> collectForHarvest(List<ManagedStrategy> scope) {
+        return collect(scope, id -> "", ThresholdSellCandidates::isHarvestable);
+    }
+
+    private static List<Candidate> collect(
+            List<ManagedStrategy> scope,
+            Function<String, String> workspaceLabel,
+            Predicate<ManagedStrategy> eligible
+    ) {
         if (scope == null) {
             return List.of();
         }
         return scope.stream()
-                .filter(ThresholdSellCandidates::isSellable)
+                .filter(eligible)
                 .map(entry -> new Candidate(
                         entry,
                         workspaceLabel == null ? "" : workspaceLabel.apply(entry.strategy.workspaceId())))
                 .sorted(Comparator.comparing(Candidate::unrealizedPnl).reversed().thenComparing(Candidate::symbol))
                 .toList();
+    }
+
+    /**
+     * What a loss harvest may sell. A position whose only working sell is its own resting target is not
+     * on its way out: that order sits above the price, and selling cancels it first. Other working sells
+     * (manual, loss or close-position) are deliberate exits already in progress and stay out.
+     */
+    static boolean isHarvestable(ManagedStrategy entry) {
+        return isSellable(entry)
+                || (PortfolioActionMatchers.isAverageDownIntoTargetSell(entry)
+                        && entry.cachedPosition().getTotalShares() > 0);
     }
 
     static boolean isSellable(ManagedStrategy entry) {

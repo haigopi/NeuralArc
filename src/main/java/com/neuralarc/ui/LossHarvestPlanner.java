@@ -16,9 +16,8 @@ import java.util.function.Predicate;
  * Chooses which losing positions to sell so their losses offset this year's realized gains, and
  * stops there, preferring to sell the stocks least worth holding.
  *
- * <p>The target is the net realized gain so far this year: selling losers beyond it would not lower the
- * tax bill any further, it would only close positions for nothing. So the plan never harvests more
- * than the target.
+ * <p>The target is the net realized gain so far this year: losses beyond it do nothing for those gains,
+ * so the plan never recommends more than the target. The operator may still tick more in the prompt.
  *
  * <p>Which losers fill it is decided by {@link HoldConviction}: a loser judged high conviction (a
  * strong stock in a long-term uptrend that is only down from where it was bought) is kept, since
@@ -176,7 +175,7 @@ final class LossHarvestPlanner {
             } else {
                 tooBig.add(new Decision(loser, conviction, Action.TOO_BIG, "Not sold: its $" + money(loss)
                         + " loss is more than the $" + money(target.subtract(harvested))
-                        + " of gains left to offset, and harvesting past your gains saves no tax. "
+                        + " of gains left to offset. Tick it to sell it anyway. "
                         + describe(conviction)));
             }
         }

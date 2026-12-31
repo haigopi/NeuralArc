@@ -135,6 +135,11 @@ public class StrategyService {
                 alpacaClient,
                 stateMachine
         );
+        if (appSettingsService != null) {
+            WashSaleLedger washSaleLedger = new WashSaleLedger(appSettingsService);
+            strategyEngine.setWashSaleLedger(washSaleLedger);
+            manualBuyOrderSubmitter.setWashSaleLedger(washSaleLedger);
+        }
     }
 
     private boolean serviceModeMatches(Strategy strategy) {

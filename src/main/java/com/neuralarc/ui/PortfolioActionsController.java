@@ -134,6 +134,15 @@ final class PortfolioActionsController {
         }
 
         /** Reviews the losers a harvest would sell; empty when the operator declines. */
+        /** False when the operator backs out of buying a recently harvested symbol. */
+        default boolean confirmRepurchase(List<String> symbols, StrategyMode mode) {
+            return true;
+        }
+
+        /** Remembers a harvested symbol so buying it back within 30 days is warned about. */
+        default void recordHarvestSale(Strategy strategy) {
+        }
+
         default Optional<LossHarvestSelection> chooseLossHarvest(LossHarvestPlanner.Plan plan) {
             return Optional.empty();
         }
@@ -443,6 +452,9 @@ final class PortfolioActionsController {
 
         gateway.log(action.logPrefix() + " preparing " + targets.size()
                 + " losing position(s) for averaging.");
+        if (!confirmRepurchase(action.menuLabel(), targets, null)) {
+            return;
+        }
         runBulkAction(action, targets, () -> averageLosingPositionTargets(targets, selection.get()));
     }
 
@@ -454,6 +466,9 @@ final class PortfolioActionsController {
 
         gateway.log(action.logPrefix() + " preparing " + targets.size()
                 + " pending base-buy recommendation(s) for placement.");
+        if (!confirmRepurchase(action.menuLabel(), targets, null)) {
+            return;
+        }
         runBulkAction(action, targets, () -> placePendingBaseBuyTargets(targets));
     }
 
@@ -466,6 +481,9 @@ final class PortfolioActionsController {
 
         gateway.log(action.logPrefix() + " preparing to readjust " + targets.size()
                 + " losing pending base-buy recommendation(s).");
+        if (!confirmRepurchase(action.menuLabel(), targets, null)) {
+            return;
+        }
         runBulkAction(action, targets, () -> readjustLosingPendingBaseBuyTargets(targets));
     }
 
@@ -492,6 +510,9 @@ final class PortfolioActionsController {
             return;
         }
 
+        if (!confirmRepurchase(action.menuLabel(), targets, StrategyMode.LIVE)) {
+            return;
+        }
         runBulkAction(action, targets, () -> promoteAllToLiveTargets(targets));
     }
 
@@ -754,13 +775,42 @@ final class PortfolioActionsController {
         return runTargetsInParallel(targets, this::repositionExpiredTarget);
     }
 
+    /** {@code mode} is where the buys will land, or null when each strategy buys in its own mode. */
+    private boolean confirmRepurchase(String label, List<ManagedStrategy> targets, StrategyMode mode) {
+        List<String> symbols = targets.stream()
+                .filter(entry -> mode != null || entry.strategy.mode() == StrategyMode.LIVE)
+                .map(entry -> entry.strategy.symbol())
+                .toList();
+        if (symbols.isEmpty() || gateway.confirmRepurchase(symbols, StrategyMode.LIVE)) {
+            return true;
+        }
+        gateway.actionCanceled(label);
+        return false;
+    }
+
+    private PortfolioActionsSupport.BatchResult harvestTargets(
+            List<ManagedStrategy> targets, SellSubmissionType submissionType) {
+        return sellTargets(targets, submissionType, gateway::recordHarvestSale);
+    }
+
     PortfolioActionsSupport.BatchResult sellTargets(List<ManagedStrategy> targets, SellSubmissionType submissionType) {
+        return sellTargets(targets, submissionType, strategy -> { });
+    }
+
+    private PortfolioActionsSupport.BatchResult sellTargets(
+            List<ManagedStrategy> targets,
+            SellSubmissionType submissionType,
+            java.util.function.Consumer<Strategy> onSold
+    ) {
         return runTargetsInParallel(targets, entry -> {
             StrategyService.StrategyCreationResult result = gateway.sellPosition(
                     entry.strategy,
                     submissionType,
                     StrategyService.SellExecutionSource.PORTFOLIO_ACTION
             );
+            if (result.success()) {
+                onSold.accept(entry.strategy);
+            }
             return result.success()
                     ? TargetResult.success(entry.strategy.symbol())
                     : TargetResult.failure(entry.strategy.symbol() + ": " + result.error());
@@ -1405,12 +1455,21 @@ final class PortfolioActionsController {
         // Prices and fills move while the prompt is open: re-plan against live numbers so a loser that
         // no longer fits inside the gains is dropped instead of over-harvesting.
         List<ManagedStrategy> scope = gateway.currentStrategies();
+        // Unless the operator ticked past the gains on purpose: then exactly the ticked losers are sold.
+        BigDecimal realized = gateway.realizedGainsYearToDate();
+        List<ThresholdSellCandidates.Candidate> live = lossHarvestCandidates(scope);
+        BigDecimal cap = chosen.pastGains()
+                ? live.stream()
+                        .filter(candidate -> chosen.strategyIds().contains(candidate.strategyId()))
+                        .map(candidate -> candidate.unrealizedPnl().negate().max(BigDecimal.ZERO))
+                        .reduce(BigDecimal.ZERO, BigDecimal::add)
+                : realized;
         LossHarvestPlanner.Plan confirmed = LossHarvestPlanner.replanChosen(
-                gateway.realizedGainsYearToDate(), lossHarvestCandidates(scope), chosen.strategyIds(), convictions);
+                cap, live, chosen.strategyIds(), convictions);
         java.util.Set<String> confirmedIds = new java.util.HashSet<>();
         confirmed.sales().forEach(sale -> confirmedIds.add(sale.strategyId()));
         List<ManagedStrategy> targets = new LossHarvestSelection(chosen.submissionType(), confirmedIds)
-                .selectedFrom(scope, ThresholdSellCandidates::isSellable);
+                .selectedFrom(scope, ThresholdSellCandidates::isHarvestable);
         if (targets.size() < chosen.strategyIds().size()) {
             gateway.log(report.logPrefix() + " " + (chosen.strategyIds().size() - targets.size())
                     + " selected position(s) were left out: no longer a loss, no longer sellable, or past the realized gains.");
@@ -1422,7 +1481,7 @@ final class PortfolioActionsController {
             return true;
         }
         gateway.log(report.logPrefix() + " selling " + targets.size() + " losing position(s) to realize $"
-                + confirmed.harvested().toPlainString() + " against $" + confirmed.target().toPlainString()
+                + confirmed.harvested().toPlainString() + " against $" + realized.toPlainString()
                 + " of realized gains (" + chosen.submissionType() + ").");
         java.util.Set<String> sellingIds = new java.util.HashSet<>();
         targets.forEach(target -> sellingIds.add(target.strategy.id()));
@@ -1430,12 +1489,12 @@ final class PortfolioActionsController {
                 .filter(decision -> sellingIds.contains(decision.candidate().strategyId()))
                 .forEach(decision -> gateway.log(report.logPrefix() + " " + decision.candidate().symbol() + ": "
                         + decision.reason()));
-        runSellAction(report, targets, () -> sellTargets(targets, chosen.submissionType()));
+        runSellAction(report, targets, () -> harvestTargets(targets, chosen.submissionType()));
         return true;
     }
 
     private static List<ThresholdSellCandidates.Candidate> lossHarvestCandidates(List<ManagedStrategy> scope) {
-        return ThresholdSellCandidates.collect(scope, id -> "");
+        return ThresholdSellCandidates.collectForHarvest(scope);
     }
 
     void handleSellAction(PortfolioActionsSupport.Scope scope, SellSubmissionType submissionType) {

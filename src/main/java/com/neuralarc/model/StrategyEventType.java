@@ -26,5 +26,7 @@ public enum StrategyEventType {
     /** A stood-down loss-level buy was placed again because the price fell back. */
     LOSS_LEVEL_REARMED,
     /** A buy was not placed because the account could not pay for it yet. */
-    BUY_WAITING_FOR_FUNDS
+    BUY_WAITING_FOR_FUNDS,
+    /** A buy was placed for a symbol sold for tax-loss harvesting within the last 30 days. */
+    WASH_SALE_WARNING
 }

@@ -363,6 +363,8 @@ public class TradingFrame extends JFrame {
   private final Timer connectionRetryTimer;
   private final ExecutorService uiPollingExecutor;
   private final AppSettingsService appSettingsService = new AppSettingsService();
+  private final com.neuralarc.service.WashSaleLedger washSaleLedger =
+      new com.neuralarc.service.WashSaleLedger(appSettingsService);
   private final MarketHoursService marketHoursService = new MarketHoursService();
   private final ExitConfirmationController exitConfirmationController;
   private final PortfolioSnapshotEmailService portfolioSnapshotEmailService = new PortfolioSnapshotEmailService(appSettingsService);
@@ -752,6 +754,7 @@ public class TradingFrame extends JFrame {
     agentToolCallRepository = new com.neuralarc.db.SqliteAgentToolCallRepository(appDatabase);
     historyReentryScheduleRepository = new com.neuralarc.db.SqliteHistoryReentryScheduleRepository(appDatabase);
     remoteSyncSuppressionRepository = new SqliteRemoteSyncSuppressionRepository(appDatabase);
+    washSaleLedger.adopt(strategyRepository.findAll(), strategyOrderRepository::findByStrategyId);
     gapAndGoCoordinator = new GapAndGoCoordinator(
         new GapAndGoCoordinatorUi(), appDatabase, strategyRepository,
         appSettingsService, marketHoursService, scanHistoryRepository, uiPollingExecutor);
@@ -1097,8 +1100,21 @@ public class TradingFrame extends JFrame {
       }
 
       @Override
+      public boolean confirmRepurchase(List<String> symbols, StrategyMode mode) {
+        return TradingFrame.this.confirmRepurchase(symbols, mode);
+      }
+
+      @Override
+      public void recordHarvestSale(Strategy strategy) {
+        if (strategy.mode() == StrategyMode.LIVE) {
+          washSaleLedger.record(strategy.symbol());
+        }
+      }
+
+      @Override
       public Optional<LossHarvestSelection> chooseLossHarvest(LossHarvestPlanner.Plan plan) {
-        return LossHarvestDialog.show(TradingFrame.this, plan, "All Stocks · " + selectedModeLabel());
+        return LossHarvestDialog.show(
+            TradingFrame.this, plan, "All Stocks · " + selectedModeLabel(), appSettingsService.loadTaxBracket());
       }
 
       @Override
@@ -1724,6 +1740,11 @@ public class TradingFrame extends JFrame {
         if (analyticsPublisher != null && event != null) {
           analyticsPublisher.publish(event);
         }
+      }
+
+      @Override
+      public boolean confirmRepurchase(java.util.List<String> symbols, StrategyMode mode) {
+        return TradingFrame.this.confirmRepurchase(symbols, mode);
       }
 
       @Override
@@ -4522,6 +4543,10 @@ public class TradingFrame extends JFrame {
         config,
         targetMode
     );
+    if (!confirmRepurchase(List.of(config.symbol()), targetMode)) {
+      userActionLog.canceled(actionName);
+      return;
+    }
     NewStrategyWorkspaceAssignment.apply(strategy, targetWorkspaceId, workspaceService);
     strategy.setLastEvent("Repositioned from Trade History with base buy @$" + strategy.baseBuyLimitPrice().toPlainString() + ".");
     StrategyService modeAwareService = strategyServiceForMode(targetMode);
@@ -4776,6 +4801,11 @@ public class TradingFrame extends JFrame {
       return Optional.empty();
     }
     return modeAwareService.updateStrategy(strategy);
+  }
+
+  /** EDT only: false when the operator backs out of buying back a recently harvested symbol. */
+  private boolean confirmRepurchase(java.util.Collection<String> symbols, StrategyMode mode) {
+    return WashSaleWarning.confirm(this, washSaleLedger, symbols, mode);
   }
 
   private StrategyService.StrategyCreationResult buyMoreAtMarket(Strategy strategy, int quantity) {
@@ -6206,6 +6236,10 @@ public class TradingFrame extends JFrame {
         config,
         targetMode
     );
+    if (!confirmRepurchase(List.of(config.symbol()), targetMode)) {
+      userActionLog.canceled("Add New Stock Strategy");
+      return;
+    }
     NewStrategyWorkspaceAssignment.apply(strategy, targetWorkspaceId, workspaceService);
     StrategyService modeAwareService = strategyServiceForMode(targetMode);
     if (modeAwareService == null) {
@@ -6369,6 +6403,9 @@ public class TradingFrame extends JFrame {
           targetMode
       );
       NewStrategyWorkspaceAssignment.apply(strategy, targetWorkspaceId, workspaceService);
+      if (!confirmRepurchase(List.of(config.symbol()), targetMode)) {
+        return;
+      }
       strategy.setLastEvent(smartPicksEntrySourceEvent(selection, strategy.baseBuyLimitPrice(), targetMode));
       StrategyService service = strategyServiceForMode(targetMode);
       if (service == null) {
@@ -6449,6 +6486,9 @@ public class TradingFrame extends JFrame {
 
   private void placeSmartPicksSimulationStrategies(List<SmartPicksSimulationSelection> selections) {
     StrategyMode targetMode = selectedViewMode;
+    if (!confirmRepurchase(selections.stream().map(selection -> selection.stock().symbol()).toList(), targetMode)) {
+      return;
+    }
     SmartPicksSimulationPlacementController controller = new SmartPicksSimulationPlacementController(new SmartPicksSimulationPlacementController.Gateway() {
       @Override
       public com.neuralarc.service.StrategyRepository repository() {
@@ -6637,6 +6677,11 @@ public class TradingFrame extends JFrame {
           "Duplicate Symbol",
           JOptionPane.WARNING_MESSAGE
       );
+      return Optional.empty();
+    }
+
+    if (!confirmRepurchase(List.of(updated.symbol()), entry.strategy.mode())) {
+      userActionLog.canceled(action);
       return Optional.empty();
     }
 
@@ -8386,6 +8431,10 @@ public class TradingFrame extends JFrame {
    */
   private void placeHistoryReentries(List<HistoryReentryPicker.Pick> chosen, StrategyMode mode, String action,
       boolean announce) {
+    if (announce && !confirmRepurchase(chosen.stream().map(pick -> pick.source().symbol()).toList(), mode)) {
+      userActionLog.canceled(action);
+      return;
+    }
     ApplicationMode applicationMode = mode == StrategyMode.LIVE ? ApplicationMode.LIVE : ApplicationMode.PAPER;
     StrategyService service = strategyServiceForMode(mode);
     if (service == null || settingsDialog.savedApiKey(applicationMode).isBlank()) {
@@ -9541,6 +9590,9 @@ public class TradingFrame extends JFrame {
           "No pending Gap Rocket limit buys to place.",
           "Gap Rocket Orders",
           JOptionPane.INFORMATION_MESSAGE);
+      return;
+    }
+    if (!confirmRepurchase(pending.stream().map(Strategy::symbol).toList(), selectedViewMode)) {
       return;
     }
     placePendingLimitBuysInBatches(pending, service);

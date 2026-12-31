@@ -68,6 +68,7 @@ public class AppSettingsService {
   private static final String KEY_FUNDS_REARM_ABOVE_LEVEL = "funds.rearmAboveLevelPercent";
   private static final String KEY_FUNDS_REARM_BELOW_COST = "funds.rearmBelowCostPercent";
   private static final String KEY_FUNDS_WAIT_ALERT_MINUTES = "funds.waitAlertMinutes";
+  private static final String KEY_TAX_BRACKET = "tax.bracket";
   private static final String KEY_BROKER = "broker";
   private static final String KEY_APPLICATION_MODE = "applicationMode";
   private static final String KEY_ENDPOINT = "endpoint";
@@ -98,6 +99,21 @@ public class AppSettingsService {
   private final AppDatabase database;
   private final Connection connection;
   private final Path legacyDataDirectory;
+
+  private static final String KEY_WASH_SALES = "washSale.harvested";
+
+  /** The loss-harvest sales being watched for repurchase, as JSON of symbol to sale date. */
+  String loadWashSales() {
+    return readSetting(KEY_WASH_SALES, false);
+  }
+
+  void saveWashSales(String json) {
+    try {
+      writeSetting(KEY_WASH_SALES, json, false);
+    } catch (SQLException ex) {
+      throw new IllegalStateException("Unable to save wash-sale records", ex);
+    }
+  }
 
   public AppSettingsService() {
     this(AppDatabase.getInstance(), AppMetadata.appDataDirectory());
@@ -267,6 +283,20 @@ public class AppSettingsService {
       writeSetting(KEY_PREOPEN_REPOSITION_DAY_ONLY, String.valueOf(safe.dayOrdersOnly()), false);
     } catch (SQLException ex) {
       throw new IOException("Failed to persist pre-open reposition settings", ex);
+    }
+  }
+
+  /** The federal rate used for the loss-harvesting savings estimate. */
+  public com.neuralarc.model.TaxBracket loadTaxBracket() {
+    return com.neuralarc.model.TaxBracket.parse(readSetting(KEY_TAX_BRACKET, false));
+  }
+
+  public void saveTaxBracket(com.neuralarc.model.TaxBracket bracket) throws IOException {
+    try {
+      writeSetting(KEY_TAX_BRACKET,
+          (bracket == null ? com.neuralarc.model.TaxBracket.NOT_SET : bracket).name(), false);
+    } catch (SQLException ex) {
+      throw new IOException("Failed to persist tax bracket", ex);
     }
   }
 

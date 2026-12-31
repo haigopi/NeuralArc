@@ -116,15 +116,26 @@ public class HelpDialog extends JDialog {
             "- You can open it yourself at any time of year, in Paper or Live: press Ctrl+Alt+H, click Harvest Losses at the bottom of Risk Analysis, use Portfolio Actions, Year-End Tax, Harvest Tax Losses, or type \"harvest\" in the command palette.\n" +
             "- Before it opens, NeuralArc reads about a year of price history for each losing stock and scores how worth holding it is (see Which losers does it sell?). This takes a few seconds per stock; Skip Analysis ranks the rest by loss size.\n" +
             "- The prompt lists your losing positions with their conviction and plan. The ones to sell start ticked; high-conviction ones start unticked. Select a row to see why. Tick or untick any row, choose a limit or market sell, and click the Harvest button to send one sell per ticked position.\n" +
+            "- It also estimates, for each federal tax rate, the tax on this year's gains if you do not harvest, the tax if you do, and what you save. It updates as you tick and untick. State tax is not included.\n" +
+            "- Set your federal tax bracket under Settings, Taxes, and the prompt shows that one savings figure instead of every rate.\n" +
             "- The prompt needs a realized gain to offset. If this year's net realized P&L is zero or negative, nothing is offered."
         },
         {
+            "Loss Harvesting - Can I buy a harvested stock back?",
+            "Buying it back within 30 days makes it a wash sale: the loss cannot be deducted for now. NeuralArc warns but never blocks, and only for Live trading.\n\n" +
+            "- Each symbol sold by Harvest is remembered for 30 days, even if you delete the closed position.\n" +
+            "- When you start a strategy, buy more, promote to Live or place a batch of orders for one, a Wash Sale Warning asks you to Buy Anyway or Don't Buy.\n" +
+            "- Buys placed automatically (running strategies and schedules) are not stopped or asked about. The position's Rules Triggered section shows a Wash sale line, and the log records it.\n" +
+            "- Shares bought outside NeuralArc, or bought in the 30 days before the sale, are not checked."
+        },
+        {
             "Loss Harvesting - How does it avoid harvesting too much?",
-            "The target is your net realized gain so far this year, which already has any losses you took earlier subtracted. The plan never sells losers whose combined loss is above it, because losses past the gains would not lower the tax any further and would only close positions for nothing.\n\n" +
+            "The target is your net realized gain so far this year, which already has any losses you took earlier subtracted. The plan never recommends losers whose combined loss is above it, because losses past the gains do nothing for those gains.\n\n" +
             "- Losers are taken weakest conviction first. One too big for what is left is skipped and later ones are still considered, so the total gets close to the target without crossing it.\n" +
             "- Losses under $25 are ignored: they are not worth a sell order.\n" +
             "- When you click the button the plan is checked again against current prices and fills. A position that has since recovered, been sold, or would push the total past your gains is left out, and the log says how many were.\n" +
-            "- Only positions with shares and no sell already working are listed.\n\n" +
+            "- Every losing position with shares is listed, including one resting on its target sell, which is cancelled before selling. Positions already being sold by another order are left out.\n" +
+            "- You can tick past your gains to sell more: every ticked position is then sold. The IRS lets up to $3,000 a year of net loss reduce other income, and the rest carries forward.\n\n" +
             "Wash-sale rule: if you buy the same stock back within 30 days of selling it at a loss (the IRS counts 30 days before and after), the loss is disallowed for now. Strategies that re-enter a symbol can trigger this, so keep them off these symbols for the period. NeuralArc does not check this for you, and this is not tax advice; ask a tax professional."
         },
         {

@@ -36,6 +36,11 @@ public class StrategyEngine {
     private final TradeEmailNotificationService emailNotificationService;
     private final ExpiredEntryOrderResubmitter expiredEntryOrderResubmitter;
     private final BaseBuyPriceGuard baseBuyPriceGuard = new BaseBuyPriceGuard();
+    private WashSaleLedger washSaleLedger;
+
+    void setWashSaleLedger(WashSaleLedger washSaleLedger) {
+        this.washSaleLedger = washSaleLedger;
+    }
     private final SharedPositionCap sharedPositionCap;
     private WorkspaceCodeResolver workspaceCodeResolver = WorkspaceCodeResolver.unassigned();
     private final StopLossAutoCorrector stopLossAutoCorrector;
@@ -1339,6 +1344,7 @@ public class StrategyEngine {
             return order;
         }
         orderRepository.save(order);
+        WashSaleAudit.record(washSaleLedger, stateMachine, strategy);
         waitingForFundsStrategies.remove(strategy.id());
         alpacaClient.reserveBuyingPower(limitPrice.multiply(BigDecimal.valueOf(quantity)));
         emailNotificationService.notifyBuyExpected(strategy, order);

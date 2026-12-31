@@ -1090,6 +1090,31 @@ class PortfolioActionsControllerTest {
     }
 
     @Test
+    void lossHarvestSellsAPositionRestingOnItsTargetSellAndEveryTickedRowPastTheGains() throws Exception {
+        FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
+        ManagedStrategy resting = AverageDownTestEntries.withWorkingTargetSell(
+                AverageDownTestEntries.position("REST", 10, "10", "5"));     // -50
+        ManagedStrategy other = AverageDownTestEntries.position("OTHER", 10, "10", "6"); // -40
+        ManagedStrategy exiting = AverageDownTestEntries.withWorkingSell(
+                AverageDownTestEntries.position("EXITING", 10, "10", "5"));
+        gateway.current = List.of(resting, other, exiting);
+        gateway.harvestGains = new BigDecimal("60");
+        gateway.harvestChoice = Optional.of(new LossHarvestSelection(
+                SellSubmissionType.LIMIT, java.util.Set.of("REST-id", "OTHER-id"), true));
+        PortfolioActionsController controller = new PortfolioActionsController(gateway);
+
+        controller.handleLossHarvest(false);
+
+        assertTrue(awaitUntil(() -> gateway.soldStrategyIds.size() == 2));
+        assertEquals(java.util.Set.of("REST-id", "OTHER-id"), new java.util.HashSet<>(gateway.soldStrategyIds));
+        assertEquals(java.util.Set.of("REST", "OTHER"), gateway.harvestPlansShown.get(0).decisions().stream()
+                        .map(decision -> decision.candidate().symbol()).collect(java.util.stream.Collectors.toSet()),
+                "a position already being sold by another order is not offered");
+        assertEquals(java.util.Set.of("REST", "OTHER"), new java.util.HashSet<>(gateway.harvestSalesRecorded),
+                "each harvested symbol is remembered for the wash-sale warning");
+    }
+
+    @Test
     void lossHarvestDoesNothingWhenTheOperatorSaysNotNow() {
         FakeGateway gateway = new FakeGateway(new ResumeRecordingService());
         gateway.current = List.of(AverageDownTestEntries.position("BIG", 10, "10", "5"));
@@ -1315,6 +1340,10 @@ class PortfolioActionsControllerTest {
                 List<String> symbols) {
             assessedSymbols.add(List.copyOf(symbols));
             return convictions;
+        }
+        final List<String> harvestSalesRecorded = new java.util.concurrent.CopyOnWriteArrayList<>();
+        @Override public void recordHarvestSale(com.neuralarc.model.Strategy strategy) {
+            harvestSalesRecorded.add(strategy.symbol());
         }
         @Override public Optional<LossHarvestSelection> chooseLossHarvest(LossHarvestPlanner.Plan plan) {
             harvestPlansShown.add(plan);

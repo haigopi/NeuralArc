@@ -30,6 +30,12 @@ final class ManualBuyOrderSubmitter {
         this.workspaceCodeResolver = resolver == null ? WorkspaceCodeResolver.unassigned() : resolver;
     }
 
+    private WashSaleLedger washSaleLedger;
+
+    void setWashSaleLedger(WashSaleLedger washSaleLedger) {
+        this.washSaleLedger = washSaleLedger;
+    }
+
     ManualBuyOrderSubmitter(
             StrategyRepository strategyRepository,
             StrategyOrderRepository orderRepository,
@@ -162,6 +168,7 @@ final class ManualBuyOrderSubmitter {
             strategy.setCurrentState(StrategyLifecycleState.BASE_BUY_FILLED);
             strategyRepository.save(strategy);
         }
+        WashSaleAudit.record(washSaleLedger, stateMachine, strategy);
         stateMachine.transition(
                 strategy,
                 strategy.currentState() == null ? StrategyLifecycleState.BASE_BUY_FILLED : strategy.currentState(),

@@ -1,6 +1,7 @@
 package com.neuralarc.ui;
 
 import com.neuralarc.model.SellSubmissionType;
+import com.neuralarc.model.TaxBracket;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -100,5 +101,58 @@ class LossHarvestDialogTest {
         dialog.selectRow(1);
         assertTrue(dialog.whyText().contains("Keep: high conviction (81/100)"), dialog.whyText());
         assertTrue(dialog.whyText().contains("+12 12.0% above its 200-day average"), dialog.whyText());
+    }
+
+    @Test
+    void aSetBracketShowsOneSavingsFigureThatFollowsTheTicks() {
+        LossHarvestDialog dialog = new LossHarvestDialog(plan(), "", TaxBracket.SHORT_24);
+
+        assertTrue(dialog.savingsText().contains("saves you about $19.20"), dialog.savingsText());
+        assertTrue(dialog.savingsText().contains("$28.80 owed if you harvest, $48.00 if you don't"), dialog.savingsText());
+
+        dialog.model().clearSelection();
+
+        assertTrue(dialog.savingsText().contains("saves you about $0.00"), dialog.savingsText());
+    }
+
+    @Test
+    void theZeroLongTermBracketSavesNothing() {
+        LossHarvestDialog dialog = new LossHarvestDialog(plan(), "", TaxBracket.LONG_0);
+
+        assertTrue(dialog.savingsText().contains("saves you about $0.00"), dialog.savingsText());
+    }
+
+    @Test
+    void showsTaxWithAndWithoutHarvestingAndUpdatesAsRowsAreUnticked() {
+        LossHarvestDialog dialog = new LossHarvestDialog(plan(), "");
+
+        // $200 of gains, $80 of losses ticked
+        assertEquals("$48.00", dialog.taxCell(0, "24%"));
+        assertEquals("$28.80", dialog.taxCell(1, "24%"));
+        assertEquals("$19.20", dialog.taxCell(2, "24%"));
+        assertTrue(dialog.savingsText().contains("$8.00 to $29.60"), dialog.savingsText());
+
+        dialog.model().clearSelection();
+
+        assertEquals("$48.00", dialog.taxCell(1, "24%"));
+        assertEquals("$0.00", dialog.taxCell(2, "24%"));
+        assertTrue(dialog.savingsText().startsWith("Nothing ticked"), dialog.savingsText());
+    }
+
+    @Test
+    void tickingPastTheGainsIsCarriedInTheSelection() {
+        LossHarvestDialog within = new LossHarvestDialog(plan(), "");
+        assertFalse(within.selection().pastGains());
+
+        LossHarvestDialog past = new LossHarvestDialog(LossHarvestPlanner.plan(new BigDecimal("60"),
+                ThresholdSellCandidates.collect(List.of(
+                        position("AAA", 10, "10", "5"),
+                        position("BBB", 10, "10", "7")), id -> "")), "");
+        assertFalse(past.selection().pastGains());
+
+        past.model().selectAll();
+
+        assertTrue(past.selection().pastGains());
+        assertEquals(2, past.selection().strategyIds().size());
     }
 }

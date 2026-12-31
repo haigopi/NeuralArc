@@ -105,7 +105,8 @@ final class RuleTriggeredHistoryPresenter {
     static final java.util.Set<StrategyEventType> AUDIT_TYPES = java.util.EnumSet.of(
             StrategyEventType.LOSS_LEVEL_STOOD_DOWN,
             StrategyEventType.LOSS_LEVEL_REARMED,
-            StrategyEventType.BUY_WAITING_FOR_FUNDS);
+            StrategyEventType.BUY_WAITING_FOR_FUNDS,
+            StrategyEventType.WASH_SALE_WARNING);
 
     private List<HistoryEntry> historyEntries(List<StrategyOrder> orders, List<StrategyExecutionEvent> auditEvents,
                                               Function<Instant, String> timestampFormatter) {
@@ -163,6 +164,7 @@ final class RuleTriggeredHistoryPresenter {
             case LOSS_LEVEL_STOOD_DOWN -> "Stood down: ";
             case LOSS_LEVEL_REARMED -> "Re-armed: ";
             case BUY_WAITING_FOR_FUNDS -> "Waiting for funds: ";
+            case WASH_SALE_WARNING -> "Wash sale: ";
             default -> "";
         };
     }
