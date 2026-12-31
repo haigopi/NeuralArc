@@ -276,6 +276,22 @@ class StrategyTablePresenterTest {
     }
 
     @Test
+    void anUnfilledHarvestSellReadsAsPendingLossHarvestFill() {
+        Strategy strategy = strategy();
+        strategy.setStatus(StrategyStatus.ACTIVE);
+        strategy.setCurrentState(StrategyLifecycleState.SELL_PLACED);
+        strategy.setLatestOrderStatus("new");
+        Position position = new Position("CURI");
+        position.applyBuy(2, new BigDecimal("40.00"));
+
+        String label = presenter.displayStatusLabel(strategy, position, false, false, false, false, BigDecimal.ZERO,
+                BigDecimal.ZERO, null, new StrategyTablePresenter.PendingOrderSummary(
+                        new BigDecimal("2.55"), new BigDecimal("2"), false, false, true));
+
+        assertTrue(label.contains("Pending Loss Harvest Fill - @ $2.55/2"), label);
+    }
+
+    @Test
     void heldPositionIsShownAlongsidePendingLimitBuy() {
         Strategy strategy = strategy();
         strategy.setStatus(StrategyStatus.ACTIVE);

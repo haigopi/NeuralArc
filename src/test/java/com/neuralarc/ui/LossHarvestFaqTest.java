@@ -20,7 +20,7 @@ class LossHarvestFaqTest {
                 entries.add(entry[0] + "\n" + entry[1]);
             }
         }
-        assertEquals(4, entries.size());
+        assertEquals(5, entries.size());
         return String.join("\n\n", entries);
     }
 

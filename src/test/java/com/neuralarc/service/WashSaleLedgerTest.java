@@ -40,6 +40,26 @@ class WashSaleLedgerTest {
     }
 
     @Test
+    void recognisesTheExitHarvestingSubmittedPaperOnesWithoutWarningAboutThem() {
+        WashSaleLedger ledger = ledgerAt("2026-12-31T19:37:00Z");
+        ledger.record("CURI");
+        ledger.recordPaper("PN");
+
+        assertTrue(ledger.isHarvestSell(StrategyMode.LIVE, exit("CURI", "2026-12-31T19:37:20Z")));
+        assertTrue(ledger.isHarvestSell(StrategyMode.PAPER, exit("PN", "2026-12-31T19:37:20Z")));
+        assertTrue(!ledger.isHarvestSell(StrategyMode.LIVE, exit("CURI", "2026-12-30T19:37:20Z")));
+        assertTrue(!ledger.isHarvestSell(StrategyMode.LIVE, exit("PN", "2026-12-31T19:37:20Z")));
+        assertTrue(ledger.warning("PN").isEmpty());
+    }
+
+    private static StrategyOrder exit(String symbol, String submittedAt) {
+        Instant at = Instant.parse(submittedAt);
+        return new StrategyOrder("o", "s", StrategyStage.MANUAL_EXIT, "a", "c", symbol, StrategyOrderSide.SELL,
+                StrategyOrderType.LIMIT, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                StrategyOrderStatus.SUBMITTED, at, null, at, "{}");
+    }
+
+    @Test
     void warnsForThirtyDaysAfterTheSaleAndSurvivesARestart() {
         ledgerAt("2026-12-31T15:00:00Z").record("orcl");
 

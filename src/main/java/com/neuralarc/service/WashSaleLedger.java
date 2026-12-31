@@ -24,6 +24,7 @@ import java.util.function.Function;
  */
 public final class WashSaleLedger {
     public static final int WINDOW_DAYS = 30;
+    private static final String PAPER_PREFIX = "PAPER:";
     private static final ZoneId MARKET_ZONE = ZoneId.of("America/New_York");
 
     private final AppSettingsService settings;
@@ -54,6 +55,22 @@ public final class WashSaleLedger {
             sales.put(key, soldOn.toString());
             settings.saveWashSales(sales.toString());
         }
+    }
+
+    /** Paper sales are remembered only to label their pending orders; they never cause a wash-sale warning. */
+    public void recordPaper(String symbol) {
+        record(PAPER_PREFIX + symbol, today());
+    }
+
+    /** Whether {@code order} is an exit that loss harvesting submitted for its symbol. */
+    public synchronized boolean isHarvestSell(StrategyMode mode, StrategyOrder order) {
+        if (settings == null || order == null || order.symbol() == null || order.submittedAt() == null
+                || order.side() != StrategyOrderSide.SELL || order.stage() != StrategyStage.MANUAL_EXIT) {
+            return false;
+        }
+        String symbol = (mode == StrategyMode.PAPER ? PAPER_PREFIX : "") + order.symbol();
+        LocalDate soldOn = parse(sales().optString(key(symbol)));
+        return order.submittedAt().atZone(MARKET_ZONE).toLocalDate().equals(soldOn);
     }
 
     /** The harvest sale date of {@code symbol}, while a repurchase would still fall inside the window. */

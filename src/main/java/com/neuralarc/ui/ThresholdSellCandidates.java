@@ -1,6 +1,8 @@
 package com.neuralarc.ui;
 
 import com.neuralarc.model.Position;
+import com.neuralarc.model.StrategyLifecycleState;
+import com.neuralarc.model.StrategyStatus;
 import com.neuralarc.util.Monetary;
 
 import java.math.BigDecimal;
@@ -103,7 +105,21 @@ final class ThresholdSellCandidates {
     static boolean isHarvestable(ManagedStrategy entry) {
         return isSellable(entry)
                 || (PortfolioActionMatchers.isAverageDownIntoTargetSell(entry)
-                        && entry.cachedPosition().getTotalShares() > 0);
+                        && entry.cachedPosition().getTotalShares() > 0)
+                || isSellWaiting(entry);
+    }
+
+    /** A sell other than the resting target that has not filled, on shares still held: it can be sent again. */
+    static boolean isSellWaiting(ManagedStrategy entry) {
+        if (entry == null || entry.strategy == null || entry.cachedPendingLimitSell() == null
+                || entry.cachedPendingLimitSell().targetSell()) {
+            return false;
+        }
+        StrategyStatus status = entry.strategy.status();
+        StrategyLifecycleState state = entry.strategy.currentState();
+        return (status == StrategyStatus.ACTIVE || status == StrategyStatus.PAUSED)
+                && (state == StrategyLifecycleState.SELL_PLACED || state == StrategyLifecycleState.SELL_PARTIALLY_FILLED)
+                && entry.cachedPosition().getTotalShares() > 0;
     }
 
     static boolean isSellable(ManagedStrategy entry) {

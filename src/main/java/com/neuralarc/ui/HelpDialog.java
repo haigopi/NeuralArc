@@ -121,6 +121,13 @@ public class HelpDialog extends JDialog {
             "- The prompt needs a realized gain to offset. If this year's net realized P&L is zero or negative, nothing is offered."
         },
         {
+            "Loss Harvesting - What if a harvest sell has not filled?",
+            "The position's status reads Pending Loss Harvest Fill until the sell fills.\n\n" +
+            "- Harvest Tax Losses still lists it, unticked, and counts its loss against your gains so new sales do not go past them.\n" +
+            "- Tick it to cancel the working order and sell again. Choose the market sell to get it filled.\n" +
+            "- A loss counts for this year only if the sale fills before the last trading day closes."
+        },
+        {
             "Loss Harvesting - Can I buy a harvested stock back?",
             "Buying it back within 30 days makes it a wash sale: the loss cannot be deducted for now. NeuralArc warns but never blocks, and only for Live trading.\n\n" +
             "- Each symbol sold by Harvest is remembered for 30 days, even if you delete the closed position.\n" +

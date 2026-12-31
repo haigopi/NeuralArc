@@ -251,6 +251,11 @@ public final class StrategyTablePresenter {
         if (strategy == null) {
             return "";
         }
+        // An unfilled harvest sell says so whatever else the row is doing: its loss is not booked yet.
+        if (pendingLimitSell != null && pendingLimitSell.lossHarvest()
+                && (strategy.status() == StrategyStatus.ACTIVE || strategy.status() == StrategyStatus.PAUSED)) {
+            return prependHeldPosition(position, limitSellPendingLabel(pendingLimitSell));
+        }
         if (StrategyRecommendationMarkers.isScannerRecommendationRow(strategy)) {
             return "Base buy pending to place order @ $" + displayedBaseBuy(strategy, position).toPlainString();
         }
@@ -555,7 +560,8 @@ public final class StrategyTablePresenter {
     }
 
     private String limitSellPendingLabel(PendingOrderSummary pendingOrder) {
-        return "Limit Sell Pending" + pendingOrderDetails(pendingOrder);
+        return (pendingOrder != null && pendingOrder.lossHarvest() ? "Pending Loss Harvest Fill" : "Limit Sell Pending")
+                + pendingOrderDetails(pendingOrder);
     }
 
     private String pendingOrderDetails(PendingOrderSummary pendingOrder) {
@@ -1244,7 +1250,12 @@ public final class StrategyTablePresenter {
      * @param targetSell whether this pending sell is the strategy's own profit target. Averaging down is
      *                   allowed while one works, because the engine resizes and reprices it afterwards.
      */
-    public record PendingOrderSummary(BigDecimal limitPrice, BigDecimal quantity, boolean manualBuy, boolean targetSell) {
+    public record PendingOrderSummary(BigDecimal limitPrice, BigDecimal quantity, boolean manualBuy, boolean targetSell,
+                                      boolean lossHarvest) {
+        public PendingOrderSummary(BigDecimal limitPrice, BigDecimal quantity, boolean manualBuy, boolean targetSell) {
+            this(limitPrice, quantity, manualBuy, targetSell, false);
+        }
+
         public PendingOrderSummary(BigDecimal limitPrice, BigDecimal quantity) {
             this(limitPrice, quantity, false, false);
         }

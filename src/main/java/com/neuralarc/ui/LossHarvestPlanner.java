@@ -38,7 +38,9 @@ final class LossHarvestPlanner {
         SELL("Sell"),
         KEEP("Keep"),
         TOO_BIG("Not needed"),
-        SMALL("Small");
+        SMALL("Small"),
+        HARVEST_PENDING("Pending Loss Harvest Fill"),
+        SELL_PENDING("Sell Working");
 
         private final String label;
 
@@ -150,8 +152,19 @@ final class LossHarvestPlanner {
         List<Decision> kept = new ArrayList<>();
         List<ThresholdSellCandidates.Candidate> pool = new ArrayList<>();
         List<Decision> small = new ArrayList<>();
+        List<Decision> waiting = new ArrayList<>();
+        BigDecimal waitingLoss = BigDecimal.ZERO;
         for (ThresholdSellCandidates.Candidate loser : losers(candidates)) {
             HoldConviction.Assessment conviction = conviction(known, loser.symbol());
+            // Already being sold: not recommended again, but listed so it can be cancelled and re-sent.
+            if (keepHighConviction && ThresholdSellCandidates.isSellWaiting(loser.entry())) {
+                boolean harvest = loser.entry().cachedPendingLimitSell().lossHarvest();
+                waiting.add(new Decision(loser, conviction, harvest ? Action.HARVEST_PENDING : Action.SELL_PENDING,
+                        "A sell is already waiting to fill. Tick it to cancel that order and sell again; "
+                                + "choose market sell to get it filled now."));
+                waitingLoss = waitingLoss.add(loser.unrealizedPnl().negate());
+                continue;
+            }
             // Only a recommendation skips small losses; one the operator ticked is sold like any other.
             if (keepHighConviction && isSmall(loser)) {
                 small.add(new Decision(loser, conviction, Action.SMALL, "Not recommended: its $"
@@ -174,26 +187,35 @@ final class LossHarvestPlanner {
         List<ThresholdSellCandidates.Candidate> sales = new ArrayList<>();
         List<Decision> sold = new ArrayList<>();
         List<Decision> tooBig = new ArrayList<>();
+        // Losses already on their way count against the gains, so new sales do not over-harvest.
+        BigDecimal open = target.subtract(waitingLoss).max(BigDecimal.ZERO);
         for (ThresholdSellCandidates.Candidate loser : pool) {
             HoldConviction.Assessment conviction = conviction(known, loser.symbol());
             BigDecimal loss = loser.unrealizedPnl().negate();
-            if (harvested.add(loss).compareTo(target) <= 0) {
+            if (harvested.add(loss).compareTo(open) <= 0) {
                 sales.add(loser);
                 harvested = harvested.add(loss);
                 sold.add(new Decision(loser, conviction, Action.SELL, sellReason(conviction, sold.size() + 1)));
             } else {
                 tooBig.add(new Decision(loser, conviction, Action.TOO_BIG, "Not sold: its $" + money(loss)
-                        + " loss is more than the $" + money(target.subtract(harvested))
+                        + " loss is more than the $" + money(open.subtract(harvested))
                         + " of gains left to offset. Tick it to sell it anyway. "
                         + describe(conviction)));
             }
         }
-        List<Decision> decisions = new ArrayList<>(sold);
+        List<Decision> decisions = new ArrayList<>(waiting);
+        decisions.addAll(sold);
         decisions.addAll(kept);
         decisions.addAll(tooBig);
         decisions.addAll(small);
         return new Plan(target, sales, Monetary.round(harvested), tooBig.size(), decisions,
-                rationale(target, Monetary.round(harvested), sold, kept, tooBig, small.size()));
+                rationale(target, Monetary.round(harvested), sold, kept, tooBig, small.size())
+                        + waitingNote(waiting.size(), waitingLoss));
+    }
+
+    private static String waitingNote(int count, BigDecimal loss) {
+        return count == 0 ? "" : " " + count + (count == 1 ? " sell is" : " sells are") + " already waiting to fill ($"
+                + money(loss) + " of losses), listed unticked.";
     }
 
     private static List<ThresholdSellCandidates.Candidate> losers(List<ThresholdSellCandidates.Candidate> candidates) {

@@ -941,6 +941,17 @@ public class StrategyService {
         return manualBuyOrderSubmitter.submitLimit(strategyId, quantity, limitPrice, repositionAfterExpiry, timeInForce);
     }
 
+    private static final int CANCEL_SETTLE_ATTEMPTS = 4;
+    private static final long CANCEL_SETTLE_MILLIS = 700L;
+
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     public StrategyCreationResult closePosition(String strategyId) {
         return closePosition(strategyId, SellSubmissionType.LIMIT);
     }
@@ -984,12 +995,22 @@ public class StrategyService {
                 return StrategyCreationResult.failed(refusal.get());
             }
         }
-        cancelPendingRemoteOrders(strategy);
-        String clientOrderId = buildClientOrderId(strategy, StrategyStage.MANUAL_EXIT, workspaceCodeResolver);
+        boolean cancelled = cancelPendingRemoteOrders(strategy);
         SellSubmissionType effectiveType = submissionType == null ? SellSubmissionType.LIMIT : submissionType;
-        com.neuralarc.api.AlpacaOrderData submitted = effectiveType == SellSubmissionType.MARKET
-                ? alpacaClient.submitMarketSellOrder(strategy.symbol(), quantity, clientOrderId)
-                : alpacaClient.submitLimitSellOrder(strategy.symbol(), quantity, latestPrice, clientOrderId);
+        String clientOrderId;
+        com.neuralarc.api.AlpacaOrderData submitted;
+        int attempt = 0;
+        do {
+            // The broker frees a cancelled order's shares a moment after accepting the cancel.
+            if (attempt > 0) {
+                pause(CANCEL_SETTLE_MILLIS);
+            }
+            clientOrderId = buildClientOrderId(strategy, StrategyStage.MANUAL_EXIT, workspaceCodeResolver);
+            submitted = effectiveType == SellSubmissionType.MARKET
+                    ? alpacaClient.submitMarketSellOrder(strategy.symbol(), quantity, clientOrderId)
+                    : alpacaClient.submitLimitSellOrder(strategy.symbol(), quantity, latestPrice, clientOrderId);
+        } while (cancelled && ++attempt < CANCEL_SETTLE_ATTEMPTS && String.valueOf(submitted.rawJson())
+                .toLowerCase(java.util.Locale.ROOT).contains("insufficient qty"));
         Instant submittedAt = submitted.submittedAt() == null ? Instant.now() : submitted.submittedAt();
         String enrichedRawJson = withExitMetadata(
                 submitted.rawJson(), executionSource, effectiveType, position.get().avgEntryPrice());

@@ -1120,6 +1120,8 @@ public class TradingFrame extends JFrame {
       public void recordHarvestSale(Strategy strategy) {
         if (strategy.mode() == StrategyMode.LIVE) {
           washSaleLedger.record(strategy.symbol());
+        } else {
+          washSaleLedger.recordPaper(strategy.symbol());
         }
       }
 
@@ -7193,7 +7195,7 @@ public class TradingFrame extends JFrame {
 
   private StrategyTablePresenter.PendingOrderSummary latestPendingLimitSell(List<StrategyOrder> orders) {
     return orders.stream()
-        .filter(order -> order.orderType() == StrategyOrderType.LIMIT)
+        .filter(order -> order.orderType() == StrategyOrderType.LIMIT || isHarvestSell(order))
         .filter(order -> order.side() == StrategyOrderSide.SELL)
         .filter(StrategyOrder::isPending)
         .max(Comparator
@@ -7203,8 +7205,15 @@ public class TradingFrame extends JFrame {
             order.limitPrice(),
             order.requestedQuantity(),
             false,
-            order.stage() == com.neuralarc.model.StrategyStage.TARGET_SELL))
+            order.stage() == com.neuralarc.model.StrategyStage.TARGET_SELL,
+            isHarvestSell(order)))
         .orElse(null);
+  }
+
+  private boolean isHarvestSell(StrategyOrder order) {
+    return order.stage() == StrategyStage.MANUAL_EXIT && strategyRepository.findById(order.strategyId())
+        .map(strategy -> washSaleLedger.isHarvestSell(strategy.mode(), order))
+        .orElse(false);
   }
 
   private BigDecimal latestFilledSellPrice(List<StrategyOrder> orders) {
